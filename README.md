@@ -46,19 +46,21 @@ python -m wowlog --replay "D:\game\World of Warcraft\_forever_\Logs\WoWCombatLog
 ## 网页回放分析
 
 ```bash
-python -m wowlog --web "D:\game\World of Warcraft\_forever_\Logs\WoWCombatLog-xxxx.txt" --player "你的角色名-服务器名"
+python -m wowlog --web "D:\game\World of Warcraft\_forever_\Logs\WoWCombatLog-xxxx.txt"
 ```
 
-- 程序先解析整份日志，再启动本地网页服务并自动打开浏览器。
+- 程序先解析整份日志，再启动本地网页服务（默认自动打开浏览器，可用 `--no-browser` 关闭）；按 `Ctrl+C` 停止服务。
 - 页面提供「全部战斗」「所有BOSS」「单场BOSS」三个范围。
 - 只统计副本内的 BOSS 和小怪，野外战斗不进入网页报告。
 - 点击玩家可查看逐技能明细。
 - 服务只监听 `127.0.0.1`，不对外网开放。
 
+`--player` 只用于野外识别本人，网页报告只统计副本，通常不需要。
+
 可选参数：
 
 ```bash
-python -m wowlog --web "日志路径" --port 8765 --no-browser
+python -m wowlog --web "日志路径" --port 9000 --no-browser
 ```
 
 ## 参数
