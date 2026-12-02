@@ -9,7 +9,7 @@ from .parser import parse_line
 from .render import format_duration
 from .roster import Roster
 from .session import Session
-from .stats import SessionStat
+from .stats import ActorStat, SessionStat, SpellStat
 
 
 @dataclass
@@ -141,6 +141,88 @@ class Report:
             return self._scope_labels[scope_id]
         except KeyError as error:
             raise _unknown_scope(scope_id) from error
+
+    def _aggregate(self, scope_id: str) -> tuple[list[ActorStat], int, float]:
+        cached = self._aggregate_cache.get(scope_id)
+        if cached is not None:
+            return cached
+        fights = self._select_fights(scope_id)
+        duration = sum(fight.duration for fight in fights)
+        merged: dict[str, ActorStat] = {}
+        for fight in fights:
+            for actor in fight.stat.actors:
+                target = merged.get(actor.guid)
+                if target is None:
+                    target = ActorStat(guid=actor.guid, name=actor.name)
+                    merged[actor.guid] = target
+                elif actor.name:
+                    target.name = actor.name
+                target.total += actor.total
+                for key, spell in actor.spells.items():
+                    existing = target.spells.get(key)
+                    if existing is None:
+                        existing = SpellStat(
+                            spell_id=spell.spell_id,
+                            spell_name=spell.spell_name,
+                        )
+                        target.spells[key] = existing
+                    existing.merge(spell)
+        actors = sorted(merged.values(), key=lambda item: item.total, reverse=True)
+        total = sum(actor.total for actor in actors)
+        result = (actors, total, duration)
+        self._aggregate_cache[scope_id] = result
+        return result
+
+    def _player_summary(
+        self, actor: ActorStat, total: int, duration: float
+    ) -> PlayerSummary:
+        return PlayerSummary(
+            guid=actor.guid,
+            name=actor.name,
+            total=actor.total,
+            share=actor.total / total if total else 0.0,
+            dps=actor.total / duration if duration else 0.0,
+        )
+
+    def summary(self, scope_id: str) -> Summary:
+        actors, total, duration = self._aggregate(scope_id)
+        return Summary(
+            scope_id=scope_id,
+            scope_label=self.scope_label(scope_id),
+            duration=duration,
+            total=total,
+            players=[
+                self._player_summary(actor, total, duration) for actor in actors
+            ],
+        )
+
+    def detail(self, scope_id: str, player_guid: str) -> PlayerDetail:
+        actors, total, duration = self._aggregate(scope_id)
+        actor = next((item for item in actors if item.guid == player_guid), None)
+        if actor is None:
+            raise PlayerNotFoundError(f"该范围内找不到玩家：{player_guid}")
+        player = self._player_summary(actor, total, duration)
+        spells: list[SpellRow] = []
+        for spell in sorted(
+            actor.spells.values(), key=lambda item: item.total, reverse=True
+        ):
+            hits = spell.hits
+            casts = spell.casts
+            spells.append(
+                SpellRow(
+                    spell_id=spell.spell_id,
+                    name=spell.spell_name,
+                    total=spell.total,
+                    share=spell.total / actor.total if actor.total else 0.0,
+                    casts=casts,
+                    avg_cast=spell.total / casts if casts else None,
+                    hits=hits,
+                    avg_hit=spell.total / hits if hits else None,
+                    crit_pct=spell.crits / hits * 100 if hits else None,
+                    dps=spell.total / duration if duration else 0.0,
+                )
+            )
+        return PlayerDetail(player=player, duration=duration, spells=spells)
 
 
 class ReportBuilder:

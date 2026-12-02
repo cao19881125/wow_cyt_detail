@@ -372,3 +372,75 @@ class ScopeLabelTest(unittest.TestCase):
         report = Report("log.txt", [])
         with self.assertRaisesRegex(ValueError, "未知统计范围"):
             report.scope_label("fight:99")
+
+
+class AggregationTest(unittest.TestCase):
+    def _two_boss_report(self) -> Report:
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster, silence_seconds=5.0)
+
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(CastEvent(100.5, "Player-1", "我-服务器", None, 1, "火球术"))
+        builder.handle(damage(101.0, amount=100))
+        builder.handle(damage(102.0, amount=50, crit=True))
+        builder.handle(EncounterEvent(110.0, "end", 1, "首领", 10000))
+
+        builder.handle(EncounterEvent(200.0, "start", 2, "首领", None))
+        builder.handle(CastEvent(200.5, "Player-1", "我-服务器", None, 1, "火球术"))
+        builder.handle(damage(201.0, amount=300))
+        builder.handle(EncounterEvent(205.0, "end", 2, "首领", 5000))
+
+        return builder.build("log.txt")
+
+    def test_boss_summary_merges_fights_and_computes_dps(self):
+        report = self._two_boss_report()
+        summary = report.summary("boss")
+        self.assertEqual(summary.total, 450)
+        self.assertAlmostEqual(summary.duration, 15.0)
+        self.assertEqual(len(summary.players), 1)
+        player = summary.players[0]
+        self.assertEqual(player.total, 450)
+        self.assertAlmostEqual(player.share, 1.0)
+        self.assertAlmostEqual(player.dps, 30.0)
+
+    def test_detail_computes_spell_columns(self):
+        report = self._two_boss_report()
+        detail = report.detail("boss", "Player-1")
+        self.assertEqual(detail.player.name, "我-服务器")
+        self.assertAlmostEqual(detail.duration, 15.0)
+        self.assertEqual(len(detail.spells), 1)
+        spell = detail.spells[0]
+        self.assertEqual(spell.total, 450)
+        self.assertEqual(spell.casts, 2)
+        self.assertAlmostEqual(spell.avg_cast, 225.0)
+        self.assertEqual(spell.hits, 3)
+        self.assertAlmostEqual(spell.avg_hit, 150.0)
+        self.assertAlmostEqual(spell.crit_pct, 100.0 / 3.0)
+        self.assertAlmostEqual(spell.share, 1.0)
+        self.assertAlmostEqual(spell.dps, 30.0)
+
+    def test_single_fight_scope_only_contains_that_fight(self):
+        report = self._two_boss_report()
+        summary = report.summary("fight:2")
+        self.assertEqual(summary.total, 300)
+        self.assertAlmostEqual(summary.duration, 5.0)
+        detail = report.detail("fight:2", "Player-1")
+        self.assertAlmostEqual(detail.duration, 5.0)
+        self.assertEqual(detail.spells[0].hits, 1)
+
+    def test_all_scope_includes_trash(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster, silence_seconds=5.0)
+        builder.handle(damage(50.0, amount=30))
+        builder.check_timeout(60.0)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(damage(101.0, amount=100))
+        builder.handle(EncounterEvent(110.0, "end", 1, "首领", 10000))
+        report = builder.build("log.txt")
+        self.assertEqual(report.summary("all").total, 130)
+        self.assertEqual(report.summary("boss").total, 100)
+
+    def test_missing_player_raises_recognizable_error(self):
+        report = self._two_boss_report()
+        with self.assertRaisesRegex(LookupError, "找不到玩家"):
+            report.detail("boss", "Player-404")
