@@ -82,7 +82,7 @@ class Report:
         self._validate_boss_fights()
         self._scope_labels: dict[str, str] = {}
         self._scope_options = self._build_scope_options()
-        self._aggregate_cache: dict[str, tuple[list, int, float]] = {}
+        self._aggregate_cache: dict[str, tuple[list[ActorStat], int, float]] = {}
 
     def _validate_boss_fights(self) -> None:
         seen: set[int] = set()

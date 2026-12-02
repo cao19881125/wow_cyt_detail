@@ -12,7 +12,7 @@ from wowlog.model import (
     ZoneEvent,
 )
 from wowlog.parser import parse_timestamp
-from wowlog.report import Fight, Report, ReportBuilder, build_report
+from wowlog.report import Fight, PlayerNotFoundError, Report, ReportBuilder, build_report
 from wowlog.roster import Roster
 from wowlog.stats import SessionStat
 
@@ -444,3 +444,142 @@ class AggregationTest(unittest.TestCase):
         report = self._two_boss_report()
         with self.assertRaisesRegex(LookupError, "找不到玩家"):
             report.detail("boss", "Player-404")
+
+    def _multi_player_report(self, with_miss: bool = False) -> Report:
+        roster = instance_roster("Player-1", "Player-2")
+        builder = ReportBuilder(roster, silence_seconds=5.0)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(
+            damage(
+                101.0,
+                source="Player-1",
+                name="我-服务器",
+                amount=100,
+                spell_id=1,
+                spell_name="火球术",
+            )
+        )
+        builder.handle(
+            damage(
+                102.0,
+                source="Player-1",
+                name="我-服务器",
+                amount=100,
+                spell_id=1,
+                spell_name="火球术",
+                crit=True,
+            )
+        )
+        builder.handle(
+            damage(
+                103.0,
+                source="Player-1",
+                name="我-服务器",
+                amount=100,
+                spell_id=2,
+                spell_name="暗言术",
+            )
+        )
+        builder.handle(CastEvent(103.5, "Player-1", "我-服务器", None, 2, "暗言术"))
+        builder.handle(
+            damage(
+                104.0,
+                source="Player-2",
+                name="队友",
+                amount=100,
+                spell_id=1,
+                spell_name="火球术",
+            )
+        )
+        builder.handle(CastEvent(104.5, "Player-2", "队友", None, 1, "火球术"))
+        if with_miss:
+            builder.handle(
+                MissEvent(105.0, "Player-1", "我-服务器", "Creature-1", 3, "寒冰箭", "MISS")
+            )
+        builder.handle(EncounterEvent(200.0, "end", 1, "首领", 100000))
+        return builder.build("log.txt")
+
+    def test_summary_shares_ordering_and_dps(self):
+        report = self._multi_player_report()
+        summary = report.summary("boss")
+        self.assertEqual(summary.total, 400)
+        self.assertAlmostEqual(summary.duration, 100.0)
+        self.assertEqual(
+            [player.guid for player in summary.players], ["Player-1", "Player-2"]
+        )
+        self.assertEqual(
+            [player.name for player in summary.players], ["我-服务器", "队友"]
+        )
+        self.assertAlmostEqual(summary.players[0].share, 0.75)
+        self.assertAlmostEqual(summary.players[1].share, 0.25)
+        self.assertAlmostEqual(summary.players[0].dps, 3.0)
+        self.assertAlmostEqual(summary.players[1].dps, 1.0)
+
+    def test_detail_spell_shares_ordering_and_zero_cast(self):
+        report = self._multi_player_report()
+        detail = report.detail("boss", "Player-1")
+        self.assertEqual([spell.name for spell in detail.spells], ["火球术", "暗言术"])
+        fireball, shadow = detail.spells
+        self.assertEqual(fireball.total, 200)
+        self.assertAlmostEqual(fireball.share, 2.0 / 3.0)
+        self.assertEqual(fireball.casts, 0)
+        self.assertIsNone(fireball.avg_cast)
+        self.assertEqual(fireball.hits, 2)
+        self.assertAlmostEqual(fireball.avg_hit, 100.0)
+        self.assertAlmostEqual(fireball.crit_pct, 50.0)
+        self.assertEqual(shadow.total, 100)
+        self.assertAlmostEqual(shadow.share, 1.0 / 3.0)
+        self.assertEqual(shadow.casts, 1)
+        self.assertAlmostEqual(shadow.avg_cast, 100.0)
+
+    def test_zero_hit_spell_row_has_none_metrics(self):
+        report = self._multi_player_report(with_miss=True)
+        detail = report.detail("boss", "Player-1")
+        self.assertEqual(
+            [spell.name for spell in detail.spells], ["火球术", "暗言术", "寒冰箭"]
+        )
+        miss = detail.spells[-1]
+        self.assertEqual(miss.total, 0)
+        self.assertAlmostEqual(miss.share, 0.0)
+        self.assertEqual(miss.casts, 0)
+        self.assertEqual(miss.hits, 0)
+        self.assertIsNone(miss.avg_cast)
+        self.assertIsNone(miss.avg_hit)
+        self.assertIsNone(miss.crit_pct)
+        self.assertAlmostEqual(miss.dps, 0.0)
+
+    def test_empty_report_summary_and_missing_detail(self):
+        report = Report("log.txt", [])
+        summary = report.summary("all")
+        self.assertEqual(summary.total, 0)
+        self.assertAlmostEqual(summary.duration, 0.0)
+        self.assertEqual(summary.players, [])
+        with self.assertRaises(PlayerNotFoundError):
+            report.detail("all", "nope")
+
+    def test_aggregate_cache_survives_result_mutation(self):
+        report = self._two_boss_report()
+        first = report.summary("boss")
+        self.assertEqual(len(first.players), 1)
+        first.players.clear()
+        second = report.summary("boss")
+        self.assertEqual(len(second.players), 1)
+        self.assertEqual(second.players[0].guid, "Player-1")
+
+    def test_pet_spell_merges_across_boss_fights(self):
+        roster = instance_roster("Player-1")
+        roster.update(PetOwnerEvent(0.0, "Pet-1", "Player-1"))
+        builder = ReportBuilder(roster, silence_seconds=5.0)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(damage(101.0, source="Pet-1", name="豹", amount=40))
+        builder.handle(EncounterEvent(110.0, "end", 1, "首领", 10000))
+        builder.handle(EncounterEvent(200.0, "start", 2, "首领", None))
+        builder.handle(damage(201.0, source="Pet-1", name="豹", amount=60))
+        builder.handle(EncounterEvent(205.0, "end", 2, "首领", 5000))
+        report = builder.build("log.txt")
+        detail = report.detail("boss", "Player-1")
+        self.assertEqual(len(detail.spells), 1)
+        spell = detail.spells[0]
+        self.assertEqual(spell.name, "火球术（豹）")
+        self.assertEqual(spell.total, 100)
+        self.assertEqual(spell.hits, 2)
