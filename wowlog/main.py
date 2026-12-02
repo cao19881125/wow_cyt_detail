@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from collections import Counter
@@ -13,6 +14,7 @@ from .parser import parse_line
 from .render import LiveRenderer, render_live, render_report
 from .roster import Roster
 from .session import Session
+from .stats import SessionStat
 
 DEFAULT_LOGDIR = r"D:\game\World of Warcraft\_forever_\Logs"
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
@@ -32,7 +34,7 @@ def _positive_number(data: dict, key: str, default: float) -> float:
         value = float(raw)
     except (TypeError, ValueError) as error:
         raise ValueError(f"配置项 {key} 必须是数字：{raw!r}") from error
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         raise ValueError(f"配置项 {key} 必须大于 0：{value}")
     return value
 
@@ -47,6 +49,8 @@ def load_config(path: Path) -> Config:
         data = json.loads(text)
     except OSError as error:
         raise ValueError(f"无法读取配置文件：{path}（{error}）") from error
+    except UnicodeDecodeError as error:
+        raise ValueError(f"配置文件编码错误：{path}（{error}）") from error
     except json.JSONDecodeError as error:
         raise ValueError(f"配置文件格式错误：{path}（{error}）") from error
 
@@ -56,7 +60,7 @@ def load_config(path: Path) -> Config:
     logdir = data.get("logdir", config.logdir)
     if not isinstance(logdir, str) or not logdir.strip():
         raise ValueError(f"配置项 logdir 必须是非空字符串：{logdir!r}")
-    config.logdir = logdir
+    config.logdir = logdir.strip()
 
     player_name = data.get("player_name", config.player_name)
     if player_name is not None and not isinstance(player_name, str):
@@ -70,6 +74,11 @@ def load_config(path: Path) -> Config:
         data, "refresh_interval", config.refresh_interval
     )
     return config
+
+
+def _print_report(report: SessionStat) -> None:
+    print("\n".join(render_report(report)))
+    print()
 
 
 def run_replay(path: str, config: Config) -> None:
@@ -86,27 +95,30 @@ def run_replay(path: str, config: Config) -> None:
             counts[type(event).__name__] += 1
             report = session.check_timeout(event.timestamp)
             if report is not None:
-                print("\n".join(render_report(report)))
-                print()
+                _print_report(report)
             roster.update(event)
             session.handle(event)
             last_timestamp = event.timestamp
 
     if session.active:
         # Session.end 以最后一次伤害时间作为结束时间，无需额外加上静默时长。
-        report = session.end(last_timestamp)
-        print("\n".join(render_report(report)))
-        print()
+        _print_report(session.end(last_timestamp))
 
     print("事件统计：")
     for name, count in sorted(counts.items()):
         print(f"  {name}: {count}")
 
 
-def _emit_report(renderer: LiveRenderer, report) -> None:
+def _emit_report(renderer: LiveRenderer, report: SessionStat) -> None:
     renderer.clear()
     print("\n".join(render_report(report)))
     print()
+
+
+def _log_clock(last_event_ts: float, last_event_wall: float, now: float) -> float:
+    if not last_event_wall:
+        return 0.0
+    return last_event_ts + max(0.0, now - last_event_wall)
 
 
 def run_live(config: Config) -> int:
@@ -136,7 +148,6 @@ def run_live(config: Config) -> int:
         last_draw = 0.0
         last_event_ts = 0.0
         last_event_wall = 0.0
-        seen_event = False
         while True:
             for line in tail.read_new_lines():
                 event = parse_line(line)
@@ -150,15 +161,11 @@ def run_live(config: Config) -> int:
                 session.handle(event)
                 last_event_ts = event.timestamp
                 last_event_wall = time.time()
-                seen_event = True
 
             now = time.time()
             # 用「最后一次日志事件时间 + 之后流逝的真实时间」推进日志时钟，
             # 避免日志写入落后于墙钟时把战斗提前判定为结束。
-            if seen_event:
-                log_now = last_event_ts + (now - last_event_wall)
-            else:
-                log_now = 0.0
+            log_now = _log_clock(last_event_ts, last_event_wall, now)
             report = session.check_timeout(log_now)
             if report is not None:
                 _emit_report(renderer, report)
@@ -176,8 +183,9 @@ def run_live(config: Config) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
     parser = argparse.ArgumentParser(prog="wowlog", description="WoW 战斗日志伤害统计")
     parser.add_argument("--replay", help="离线回放指定日志文件")
@@ -193,8 +201,11 @@ def main(argv: list[str] | None = None) -> int:
         print(str(error), file=sys.stderr)
         return 2
 
-    if args.logdir:
-        config.logdir = args.logdir
+    if args.logdir is not None:
+        if not args.logdir.strip():
+            print("--logdir 不能为空", file=sys.stderr)
+            return 2
+        config.logdir = args.logdir.strip()
     if args.silence_seconds is not None:
         config.silence_seconds = args.silence_seconds
     if args.refresh_interval is not None:
@@ -202,11 +213,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.player:
         config.player_name = args.player
 
-    if config.silence_seconds <= 0:
-        print("--silence-seconds 必须大于 0", file=sys.stderr)
+    if not math.isfinite(config.silence_seconds) or config.silence_seconds <= 0:
+        print("--silence-seconds 必须是大于 0 的有限数字", file=sys.stderr)
         return 2
-    if config.refresh_interval <= 0:
-        print("--refresh-interval 必须大于 0", file=sys.stderr)
+    if not math.isfinite(config.refresh_interval):
+        print("--refresh-interval 必须是有限数字", file=sys.stderr)
         return 2
 
     if args.replay:
@@ -215,5 +226,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         run_replay(args.replay, config)
         return 0
+
+    if config.refresh_interval <= 0:
+        print("--refresh-interval 必须大于 0", file=sys.stderr)
+        return 2
 
     return run_live(config)

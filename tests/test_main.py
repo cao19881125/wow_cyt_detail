@@ -5,7 +5,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from wowlog.main import Config, load_config, main, run_live, run_replay
+from wowlog.main import (
+    Config,
+    _log_clock,
+    load_config,
+    main,
+    run_live,
+    run_replay,
+)
 
 ZONE_INSTANCE = '12/1/2026 22:23:05.9268  ZONE_CHANGE,229,"黑石塔",1'
 ZONE_WORLD = '12/1/2026 22:23:05.9268  ZONE_CHANGE,0,"灼热峡谷",0'
@@ -90,6 +97,27 @@ class ConfigTest(unittest.TestCase):
             path.write_text('{"refresh_interval": 0}', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "refresh_interval"):
                 load_config(path)
+
+    def test_load_rejects_nan_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text('{"silence_seconds": NaN}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "silence_seconds"):
+                load_config(path)
+
+    def test_load_rejects_undecodable_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_bytes(b"\xff\xfe\x00\x00")
+            with self.assertRaisesRegex(ValueError, "配置文件"):
+                load_config(path)
+
+    def test_load_strips_logdir_whitespace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text('{"logdir": "  D:/logs  "}', encoding="utf-8")
+            config = load_config(path)
+            self.assertEqual(config.logdir, "D:/logs")
 
     def test_main_reports_bad_config_to_stderr(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -179,6 +207,75 @@ class MainTest(unittest.TestCase):
             output = buffer.getvalue()
             self.assertIn("战斗结束", output)
             self.assertIn("我-服务器", output)
+
+
+    def test_cli_nan_silence_returns_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.txt"
+            config_path = Path(directory) / "absent.json"
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stderr(err):
+                        code = main(
+                            ["--silence-seconds", "nan", "--replay", str(missing)]
+                        )
+            self.assertEqual(code, 2)
+            self.assertIn("--silence-seconds", err.getvalue())
+
+    def test_cli_nan_refresh_returns_2(self):
+        lines = [ZONE_INSTANCE, COMBATANT, _damage("12/1/2026 22:23:07.0000", 500)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            config_path = Path(directory) / "absent.json"
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stderr(err):
+                        code = main(
+                            ["--refresh-interval", "nan", "--replay", str(path)]
+                        )
+            self.assertEqual(code, 2)
+            self.assertIn("--refresh-interval", err.getvalue())
+
+    def test_replay_allows_zero_refresh_interval(self):
+        lines = [ZONE_INSTANCE, COMBATANT, _damage("12/1/2026 22:23:07.0000", 500)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            config_path = Path(directory) / "absent.json"
+            buffer = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with contextlib.redirect_stdout(buffer):
+                    code = main(
+                        ["--refresh-interval", "0", "--replay", str(path)]
+                    )
+            self.assertEqual(code, 0)
+            self.assertIn("战斗结束", buffer.getvalue())
+
+    def test_empty_logdir_option_returns_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "absent.json"
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with patch("wowlog.main.time.sleep", side_effect=KeyboardInterrupt):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        with contextlib.redirect_stderr(err):
+                            code = main(["--logdir", ""])
+            self.assertEqual(code, 2)
+            self.assertIn("--logdir", err.getvalue())
+
+
+class LogClockTest(unittest.TestCase):
+    def test_no_event_returns_zero(self):
+        self.assertEqual(_log_clock(0.0, 0.0, 123.0), 0.0)
+
+    def test_compensates_wall_clock_lag(self):
+        self.assertEqual(_log_clock(100.0, 110.0, 112.0), 102.0)
+
+    def test_clamps_negative_elapsed_time(self):
+        self.assertEqual(_log_clock(100.0, 110.0, 105.0), 100.0)
 
 
 class LiveTest(unittest.TestCase):
