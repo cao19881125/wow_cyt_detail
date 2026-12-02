@@ -112,19 +112,28 @@ def run_replay(path: str, config: Config) -> None:
 
 
 def run_web(
-    path: str,
+    path: str | None,
     config: Config,
     port: int = 8765,
     open_browser: bool = True,
 ) -> int:
-    print("正在解析日志...", flush=True)
-    roster = Roster(config.player_name)
-    try:
-        report = build_report(path, roster, config.silence_seconds)
-    except OSError as error:
-        print(f"无法读取日志文件：{path}（{error}）", file=sys.stderr)
-        return 2
-    return serve(report, port=port, open_browser=open_browser)
+    def loader(log_path: str, file_name: str):
+        roster = Roster(config.player_name)
+        return build_report(
+            log_path, roster, config.silence_seconds, file_name=file_name
+        )
+
+    report = None
+    if path is not None:
+        print("正在解析日志...", flush=True)
+        try:
+            report = loader(path, path)
+        except OSError as error:
+            print(f"无法读取日志文件：{path}（{error}）", file=sys.stderr)
+            return 2
+    else:
+        print("请在网页中选择日志文件", flush=True)
+    return serve(report, port=port, open_browser=open_browser, loader=loader)
 
 
 def _emit_report(renderer: LiveRenderer, report: SessionStat) -> None:
@@ -211,7 +220,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--silence-seconds", type=float, dest="silence_seconds")
     parser.add_argument("--refresh-interval", type=float, dest="refresh_interval")
     parser.add_argument("--player", help="野外识别本人用的日志显示名")
-    parser.add_argument("--web", metavar="LOGFILE", help="解析日志并启动网页报告")
+    parser.add_argument(
+        "--web",
+        nargs="?",
+        const="",
+        metavar="LOGFILE",
+        help="启动网页报告；可选指定日志路径，省略则在网页中选择日志文件",
+    )
     parser.add_argument("--port", type=int, default=8765, help="网页服务端口，默认 8765")
     parser.add_argument(
         "--no-browser", action="store_true", help="启动网页服务时不自动打开浏览器"
@@ -243,18 +258,18 @@ def main(argv: list[str] | None = None) -> int:
         print("--refresh-interval 必须是有限数字", file=sys.stderr)
         return 2
 
-    if args.replay and args.web:
+    if args.replay and args.web is not None:
         print("--replay 和 --web 不能同时使用", file=sys.stderr)
         return 2
 
-    if args.web:
-        if not Path(args.web).is_file():
+    if args.web is not None:
+        if args.web and not Path(args.web).is_file():
             print(f"找不到日志文件：{args.web}", file=sys.stderr)
             return 2
         if not 1 <= args.port <= 65535:
             print("--port 必须在 1 到 65535 之间", file=sys.stderr)
             return 2
-        return run_web(args.web, config, args.port, not args.no_browser)
+        return run_web(args.web or None, config, args.port, not args.no_browser)
 
     if args.replay:
         if not Path(args.replay).is_file():
