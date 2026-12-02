@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>战斗日志伤害分析</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="title-block">
+        <h1>战斗日志伤害分析</h1>
+        <p id="file-name" class="subtitle"></p>
+      </div>
+      <div class="scope-controls">
+        <div class="scope-buttons">
+          <button type="button" class="scope-btn" data-scope="all">全部战斗</button>
+          <button type="button" class="scope-btn" data-scope="boss">所有BOSS</button>
+        </div>
+        <label class="fight-select-label">
+          单场BOSS
+          <select id="fight-select">
+            <option value="">选择一场...</option>
+          </select>
+        </label>
+      </div>
+    </header>
+
+    <main id="content">
+      <div class="state">加载中...</div>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

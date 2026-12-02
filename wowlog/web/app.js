@@ -1,0 +1,280 @@
+const PALETTE = [
+  "#a970ff",
+  "#7cc36b",
+  "#f06292",
+  "#4fc3f7",
+  "#ffb74d",
+  "#9ccc65",
+  "#ba68c8",
+  "#4db6ac",
+  "#e57373",
+  "#ffd54f",
+  "#64b5f6",
+  "#ff8a65",
+];
+
+const state = {
+  report: null,
+  scope: "all",
+  summary: null,
+  requestId: 0,
+};
+
+const content = document.getElementById("content");
+const fileName = document.getElementById("file-name");
+const scopeButtons = Array.from(document.querySelectorAll(".scope-btn"));
+const fightSelect = document.getElementById("fight-select");
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (char) => {
+    const replacements = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    };
+    return replacements[char];
+  });
+}
+
+async function getJson(url) {
+  const response = await fetch(url, { cache: "no-store" });
+  const text = await response.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  if (!response.ok) {
+    throw new Error(data.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+function formatAmount(value) {
+  const number = Number(value) || 0;
+  const absolute = Math.abs(number);
+  if (absolute >= 1e8) return `${(number / 1e8).toFixed(2)}亿`;
+  if (absolute >= 1e6) return `${(number / 1e6).toFixed(2)}百万`;
+  if (absolute >= 1e4) return `${(number / 1e4).toFixed(1)}万`;
+  if (absolute >= 1e3) return `${(number / 1e3).toFixed(1)}千`;
+  return Math.round(number).toLocaleString("zh-CN");
+}
+
+function formatDps(value) {
+  return (Number(value) || 0).toFixed(1);
+}
+
+function formatPct(value) {
+  return `${((Number(value) || 0) * 100).toFixed(2)}%`;
+}
+
+function formatCrit(value) {
+  return value === null || value === undefined ? "-" : `${Number(value).toFixed(1)}%`;
+}
+
+function formatAvg(value) {
+  return value === null || value === undefined ? "-" : formatAmount(value);
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function showError(error) {
+  content.innerHTML = `<div class="state error">加载失败：${escapeHtml(error.message || error)}</div>`;
+}
+
+function showEmpty(message) {
+  content.innerHTML = `<div class="state">${escapeHtml(message)}</div>`;
+}
+
+function updateScopeUi() {
+  for (const button of scopeButtons) {
+    button.classList.toggle("active", button.dataset.scope === state.scope);
+  }
+  fightSelect.value = state.scope.startsWith("fight:") ? state.scope : "";
+}
+
+function buildScopeControls() {
+  const fightScopes = state.report.scopes.filter((scope) => scope.kind === "fight");
+  for (const scope of fightScopes) {
+    const option = document.createElement("option");
+    option.value = scope.id;
+    option.textContent = scope.label;
+    fightSelect.appendChild(option);
+  }
+  for (const button of scopeButtons) {
+    button.addEventListener("click", () => selectScope(button.dataset.scope));
+  }
+  fightSelect.addEventListener("change", () => {
+    if (fightSelect.value) selectScope(fightSelect.value);
+  });
+}
+
+async function selectScope(scope) {
+  state.scope = scope;
+  state.summary = null;
+  updateScopeUi();
+  const requestId = ++state.requestId;
+  content.innerHTML = '<div class="state">加载中...</div>';
+  try {
+    const summary = await getJson(`/api/summary?scope=${encodeURIComponent(scope)}`);
+    if (requestId !== state.requestId) return;
+    state.summary = summary;
+    renderSummary(summary);
+  } catch (error) {
+    if (requestId !== state.requestId) return;
+    showError(error);
+  }
+}
+
+function renderSummary(summary) {
+  const maxTotal = summary.players.reduce(
+    (maximum, player) => Math.max(maximum, player.total),
+    1,
+  );
+  const rows = summary.players
+    .map((player, index) => {
+      const color = PALETTE[index % PALETTE.length];
+      const width = Math.max(0, Math.min(100, (player.total / maxTotal) * 100));
+      return `
+        <tr class="player-row" data-guid="${escapeHtml(player.guid)}">
+          <td class="rank">${index + 1}</td>
+          <td class="player-name" style="color:${color}">${escapeHtml(player.name)}</td>
+          <td class="amount-cell">
+            <div class="bar-track"><div class="bar" style="width:${width}%;background:${color}"></div></div>
+            <span class="amount-text" title="${player.total}">${formatAmount(player.total)}</span>
+          </td>
+          <td class="num">${formatPct(player.share)}</td>
+          <td class="num">${formatDps(player.dps)}</td>
+        </tr>`;
+    })
+    .join("");
+
+  content.innerHTML = `
+    <section class="summary-cards">
+      <div class="card"><span>总伤害</span><strong>${formatAmount(summary.total)}</strong></div>
+      <div class="card"><span>总时长</span><strong>${formatDuration(summary.duration)}</strong></div>
+      <div class="card"><span>参战人数</span><strong>${summary.players.length}</strong></div>
+    </section>
+    <div class="table-wrap">
+      <table class="data-table ranking-table">
+        <thead>
+          <tr><th>#</th><th>玩家</th><th class="amount-cell">伤害</th><th class="num">占比</th><th class="num">DPS</th></tr>
+        </thead>
+        <tbody>
+          ${rows || '<tr><td colspan="5" class="empty">该范围内没有伤害记录</td></tr>'}
+        </tbody>
+      </table>
+    </div>`;
+
+  for (const row of content.querySelectorAll(".player-row")) {
+    row.addEventListener("click", () => openPlayer(row.dataset.guid));
+  }
+}
+
+async function openPlayer(guid) {
+  const requestId = ++state.requestId;
+  content.innerHTML = '<div class="state">加载中...</div>';
+  try {
+    const detail = await getJson(
+      `/api/detail?scope=${encodeURIComponent(state.scope)}&player=${encodeURIComponent(guid)}`,
+    );
+    if (requestId !== state.requestId) return;
+    renderDetail(detail);
+  } catch (error) {
+    if (requestId !== state.requestId) return;
+    showError(error);
+  }
+}
+
+function renderDetail(detail) {
+  const player = detail.player;
+  const rows = detail.spells
+    .map(
+      (spell) => `
+        <tr>
+          <td class="spell-name">${escapeHtml(spell.name)}</td>
+          <td class="num" title="${spell.total}">${formatAmount(spell.total)}</td>
+          <td class="num">${formatPct(spell.share)}</td>
+          <td class="num">${spell.casts}</td>
+          <td class="num">${formatAvg(spell.avg_cast)}</td>
+          <td class="num">${spell.hits}</td>
+          <td class="num">${formatAvg(spell.avg_hit)}</td>
+          <td class="num">${formatCrit(spell.crit_pct)}</td>
+          <td class="num">${formatDps(spell.dps)}</td>
+        </tr>`,
+    )
+    .join("");
+
+  content.innerHTML = `
+    <button type="button" class="back-btn" id="back-btn">← 返回排名</button>
+    <section class="detail-head">
+      <h2>${escapeHtml(player.name)}</h2>
+      <div class="summary-cards">
+        <div class="card"><span>总伤害</span><strong>${formatAmount(player.total)}</strong></div>
+        <div class="card"><span>占比</span><strong>${formatPct(player.share)}</strong></div>
+        <div class="card"><span>DPS</span><strong>${formatDps(player.dps)}</strong></div>
+      </div>
+    </section>
+    <div class="table-wrap">
+      <table class="data-table spell-table">
+        <thead>
+          <tr>
+            <th>技能</th><th class="num">伤害</th><th class="num">占比</th>
+            <th class="num">Casts</th><th class="num">Avg Cast</th>
+            <th class="num">Hits</th><th class="num">Avg Hit</th>
+            <th class="num">Crit %</th><th class="num">DPS</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows || '<tr><td colspan="9" class="empty">没有技能伤害记录</td></tr>'}
+        </tbody>
+        <tfoot>
+          <tr class="total-row">
+            <td>合计</td>
+            <td class="num">${formatAmount(player.total)}</td>
+            <td class="num">100.00%</td>
+            <td class="num"></td><td class="num"></td><td class="num"></td>
+            <td class="num"></td><td class="num"></td>
+            <td class="num">${formatDps(player.dps)}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>`;
+
+  document.getElementById("back-btn").addEventListener("click", () => {
+    if (state.summary) {
+      renderSummary(state.summary);
+    } else {
+      selectScope(state.scope);
+    }
+  });
+}
+
+async function init() {
+  try {
+    state.report = await getJson("/api/report");
+    fileName.textContent = state.report.file;
+    buildScopeControls();
+    if (state.report.fight_count === 0) {
+      showEmpty("未找到副本战斗");
+      return;
+    }
+    await selectScope("all");
+  } catch (error) {
+    showError(error);
+  }
+}
+
+init();
