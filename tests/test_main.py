@@ -312,9 +312,13 @@ class WebCommandTest(unittest.TestCase):
             config_path = Path(directory) / "absent.json"
             err = io.StringIO()
             with patch("wowlog.main.CONFIG_PATH", config_path):
-                with contextlib.redirect_stdout(io.StringIO()):
-                    with contextlib.redirect_stderr(err):
-                        code = main(["--replay", "a.txt", "--web"])
+                with patch(
+                    "wowlog.main.serve",
+                    side_effect=AssertionError("serve must not run"),
+                ):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        with contextlib.redirect_stderr(err):
+                            code = main(["--replay", "a.txt", "--web"])
             self.assertEqual(code, 2)
             self.assertIn("不能同时", err.getvalue())
 
@@ -413,12 +417,14 @@ class WebCommandTest(unittest.TestCase):
             _damage("12/1/2026 22:23:08.0000", 500),
             '12/1/2026 22:23:10.0000  ENCOUNTER_END,1,"首领",1,5,1,2000',
         ]
-        outdoor_log = [ZONE_WORLD]
+        # 无任何 ZONE_CHANGE：共享 Roster 会保留 A 的 in_instance 状态并凭空生成小怪战斗，
+        # 只有每次新建 Roster 才会因不在副本中而忽略这条伤害。
+        damage_only_log = [_damage("12/1/2026 22:23:08.0000", 500)]
         with tempfile.TemporaryDirectory() as directory:
             first = Path(directory) / "first.txt"
             first.write_text("\n".join(fight_log) + "\n", encoding="utf-8")
             second = Path(directory) / "second.txt"
-            second.write_text("\n".join(outdoor_log) + "\n", encoding="utf-8")
+            second.write_text("\n".join(damage_only_log) + "\n", encoding="utf-8")
             config_path = Path(directory) / "absent.json"
             with patch("wowlog.main.CONFIG_PATH", config_path):
                 with patch("wowlog.main.serve", return_value=0) as serve_mock:
