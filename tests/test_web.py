@@ -1,12 +1,16 @@
+import contextlib
+import io
 import json
+import socket
 import threading
 import unittest
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from wowlog.report import Fight, Report
 from wowlog.stats import ActorStat, SessionStat, SpellStat
-from wowlog.web_server import ReportHTTPServer
+from wowlog.web_server import ReportHTTPServer, serve
 
 
 def sample_report() -> Report:
@@ -18,11 +22,19 @@ def sample_report() -> Report:
         casts=1,
         crits=1,
     )
+    zero = SpellStat(spell_id=2, spell_name="标记", total=0, hits=0, casts=0, crits=0)
     actor = ActorStat("Player-1", "我-服务器", total=100)
     actor.spells[(1, "火球术")] = spell
+    actor.spells[(2, "标记")] = zero
     stat = SessionStat("首领", 0.0, 10.0, [actor], 100)
     fight = Fight(1, "boss", "首领", "黑石塔", 0.0, 10.0, stat)
     return Report("log.txt", [fight])
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 class WebServerTest(unittest.TestCase):
@@ -38,7 +50,7 @@ class WebServerTest(unittest.TestCase):
         self.thread.join(timeout=2)
 
     def _get(self, path: str):
-        with urlopen(self.base + path) as response:
+        with urlopen(self.base + path, timeout=5) as response:
             return (
                 response.status,
                 response.headers.get_content_type(),
@@ -76,14 +88,14 @@ class WebServerTest(unittest.TestCase):
 
     def test_unknown_scope_returns_400(self):
         with self.assertRaises(HTTPError) as caught:
-            urlopen(self.base + "/api/summary?scope=nope")
+            urlopen(self.base + "/api/summary?scope=nope", timeout=5)
         self.assertEqual(caught.exception.code, 400)
         payload = json.loads(caught.exception.read().decode("utf-8"))
         self.assertIn("未知统计范围", payload["error"])
 
     def test_unknown_player_returns_404(self):
         with self.assertRaises(HTTPError) as caught:
-            urlopen(self.base + "/api/detail?scope=boss&player=Player-404")
+            urlopen(self.base + "/api/detail?scope=boss&player=Player-404", timeout=5)
         self.assertEqual(caught.exception.code, 404)
         payload = json.loads(caught.exception.read().decode("utf-8"))
         self.assertIn("找不到玩家", payload["error"])
@@ -105,5 +117,50 @@ class WebServerTest(unittest.TestCase):
 
     def test_unknown_path_returns_404(self):
         with self.assertRaises(HTTPError) as caught:
-            urlopen(self.base + "/missing")
+            urlopen(self.base + "/missing", timeout=5)
         self.assertEqual(caught.exception.code, 404)
+
+    def test_detail_null_fields_for_zero_count_spell(self):
+        status, _, body = self._get("/api/detail?scope=boss&player=Player-1")
+        self.assertEqual(status, 200)
+        payload = json.loads(body.decode("utf-8"))
+        spell = payload["spells"][-1]
+        self.assertEqual(spell["name"], "标记")
+        self.assertIsNone(spell["avg_cast"])
+        self.assertIsNone(spell["avg_hit"])
+        self.assertIsNone(spell["crit_pct"])
+
+    def test_serve_returns_2_when_port_in_use(self):
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            port = blocker.getsockname()[1]
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                exit_code = serve(sample_report(), port=port, open_browser=False)
+        finally:
+            blocker.close()
+        self.assertEqual(exit_code, 2)
+        self.assertIn("无法启动本地服务", stderr.getvalue())
+
+    def test_serve_rejects_out_of_range_port(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            exit_code = serve(sample_report(), port=70000, open_browser=False)
+        self.assertEqual(exit_code, 2)
+        self.assertIn("--port", stderr.getvalue())
+
+    def test_serve_browser_option(self):
+        with (
+            mock.patch.object(ReportHTTPServer, "serve_forever", lambda self: None),
+            mock.patch("wowlog.web_server.webbrowser.open") as browser_open,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            first = serve(sample_report(), port=free_port(), open_browser=False)
+            self.assertEqual(first, 0)
+            browser_open.assert_not_called()
+
+            second = serve(sample_report(), port=free_port(), open_browser=True)
+            self.assertEqual(second, 0)
+            browser_open.assert_called_once()

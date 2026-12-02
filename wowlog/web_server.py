@@ -65,6 +65,20 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
     server: ReportHTTPServer
 
     def do_GET(self) -> None:
+        try:
+            self._route_get()
+        except ConnectionError:
+            pass
+        except Exception as error:
+            try:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"服务器内部错误：{error}"},
+                )
+            except OSError:
+                pass
+
+    def _route_get(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/api/report":
             self._send_json(
@@ -125,7 +139,10 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except ConnectionError:
+            return
 
     def _send_static(self, filename: str, content_type: str) -> None:
         path = STATIC_DIR / filename
@@ -139,19 +156,30 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except ConnectionError:
+            return
 
     def log_message(self, format: str, *args) -> None:
         pass
 
 
 class ReportHTTPServer(ThreadingHTTPServer):
+    # Windows 的 SO_REUSEADDR 允许抢占仍在监听的端口，会让端口冲突被静默忽略，
+    # 因此仅在非 Windows 平台启用地址复用。
+    allow_reuse_address = sys.platform != "win32"
+    allow_reuse_port = False
+
     def __init__(self, address, report: Report) -> None:
         super().__init__(address, ReportRequestHandler)
         self.report = report
 
 
 def serve(report: Report, port: int = 8765, open_browser: bool = True) -> int:
+    if not 1 <= port <= 65535:
+        print("--port 必须在 1 到 65535 之间", file=sys.stderr)
+        return 2
     try:
         server = ReportHTTPServer(("127.0.0.1", port), report)
     except OSError as error:
