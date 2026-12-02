@@ -174,10 +174,43 @@ class WebServerTest(unittest.TestCase):
         text = body.decode("utf-8")
         self.assertIn('id="pick-file"', text)
         self.assertIn('id="log-file"', text)
+        self.assertIn('type="button"', text)
+        self.assertIn('accept=".txt,text/plain"', text)
+        self.assertIn("hidden", text)
 
     def test_app_js_uploads_log(self):
         _, _, body = self._get("/app.js")
-        self.assertIn("/api/upload", body.decode("utf-8"))
+        text = body.decode("utf-8")
+        self.assertIn("/api/upload", text)
+        self.assertIn('"POST"', text)
+        self.assertIn("application/octet-stream", text)
+        self.assertIn("encodeURIComponent(file.name)", text)
+        self.assertIn("pick-file", text)
+        self.assertIn("log-file", text)
+
+    def test_zero_fight_report_is_served(self):
+        server = ReportHTTPServer(("127.0.0.1", 0), Report("empty.txt", []))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with urlopen(base + "/api/report", timeout=5) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(payload["file"], "empty.txt")
+            self.assertEqual(payload["fight_count"], 0)
+            self.assertEqual(payload["boss_count"], 0)
+            self.assertTrue(payload["scopes"])
+            self.assertEqual(
+                [scope["id"] for scope in payload["scopes"]], ["all", "boss"]
+            )
+            with urlopen(base + "/api/summary?scope=all", timeout=5) as response:
+                summary = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(summary["total"], 0)
+            self.assertEqual(summary["players"], [])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_unknown_path_returns_404(self):
         with self.assertRaises(HTTPError) as caught:

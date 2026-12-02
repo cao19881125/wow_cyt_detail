@@ -90,6 +90,20 @@ select {
   cursor: not-allowed;
 }
 
+.pick-btn:disabled:hover {
+  background: transparent;
+}
+
+.scope-btn:disabled:hover {
+  background: var(--panel);
+  color: var(--muted);
+}
+
+.scope-btn.active:disabled:hover {
+  background: var(--accent);
+  color: #120a1c;
+}
+
 .scope-controls {
   display: flex;
   flex-wrap: wrap;

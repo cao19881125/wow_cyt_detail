@@ -160,7 +160,17 @@ async function uploadLog(file) {
     } catch (error) {
       throw new Error(`HTTP ${response.status}`);
     }
-    if (!response.ok) throw new Error(report.error || `HTTP ${response.status}`);
+    if (!response.ok) {
+      throw new Error((report && report.error) || `HTTP ${response.status}`);
+    }
+    if (
+      !report ||
+      typeof report !== "object" ||
+      !Array.isArray(report.scopes) ||
+      typeof report.fight_count !== "number"
+    ) {
+      throw new Error("服务器返回了无效的报告数据");
+    }
     state.report = report;
     state.summary = null;
     state.scope = "all";
@@ -241,7 +251,7 @@ function renderSummary(summary, errorMessage) {
     .join("");
 
   const errorBanner = errorMessage
-    ? `<div class="inline-error">加载失败：${escapeHtml(errorMessage)}</div>`
+    ? `<div class="inline-error">${escapeHtml(errorMessage)}</div>`
     : "";
 
   content.innerHTML = `
@@ -285,7 +295,7 @@ async function openPlayer(guid) {
   } catch (error) {
     if (requestId !== state.requestId) return;
     if (state.summary) {
-      renderSummary(state.summary, error.message || String(error));
+      renderSummary(state.summary, `加载失败：${error.message || String(error)}`);
     } else {
       showError(error);
     }
@@ -358,8 +368,11 @@ function renderDetail(detail) {
 
 async function init() {
   wireFilePicker();
+  const requestId = state.requestId;
   try {
-    state.report = await getJson("/api/report");
+    const report = await getJson("/api/report");
+    if (requestId !== state.requestId) return;
+    state.report = report;
     fileName.textContent = state.report.file || "";
     if (!state.report.file) {
       setScopeControlsEnabled(false);
@@ -369,11 +382,13 @@ async function init() {
     setScopeControlsEnabled(true);
     populateFightScopes();
     if (state.report.fight_count === 0) {
+      updateScopeUi();
       showEmpty("未找到副本战斗");
       return;
     }
     if (state.scope === "all") await selectScope("all");
   } catch (error) {
+    if (requestId !== state.requestId) return;
     setScopeControlsEnabled(false);
     showError(error);
   }
