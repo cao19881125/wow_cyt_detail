@@ -345,7 +345,12 @@ class ReportBuilder:
         )
 
 
-def build_report(path: str, roster: Roster, silence_seconds: float = 5.0) -> Report:
+def build_report(
+    path: str,
+    roster: Roster,
+    silence_seconds: float = 5.0,
+    file_name: str | None = None,
+) -> Report:
     builder = ReportBuilder(roster, silence_seconds)
     with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
         for line in handle:
@@ -361,4 +366,4 @@ def build_report(path: str, roster: Roster, silence_seconds: float = 5.0) -> Rep
                 roster.update(event)
                 builder.handle(event)
     builder.finish()
-    return builder.build(path)
+    return builder.build(file_name or path)

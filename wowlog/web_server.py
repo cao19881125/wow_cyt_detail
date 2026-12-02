@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
+import threading
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +19,9 @@ STATIC_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
+
+MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+UPLOAD_CHUNK = 64 * 1024
 
 
 def _player_json(player) -> dict:
@@ -65,8 +70,14 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
     server: ReportHTTPServer
 
     def do_GET(self) -> None:
+        self._dispatch(self._route_get)
+
+    def do_POST(self) -> None:
+        self._dispatch(self._route_post)
+
+    def _dispatch(self, route) -> None:
         try:
-            self._route_get()
+            route()
         except ConnectionError:
             pass
         except Exception as error:
@@ -78,19 +89,29 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass
 
+    def _report_payload(self) -> dict:
+        report = self.server.report
+        if report is None:
+            return {"file": None, "fight_count": 0, "boss_count": 0, "scopes": []}
+        return {
+            "file": report.file_name,
+            "fight_count": len(report.fights),
+            "boss_count": len(report.boss_fights),
+            "scopes": report.scope_options(),
+        }
+
     def _route_get(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/api/report":
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "file": self.server.report.file_name,
-                    "fight_count": len(self.server.report.fights),
-                    "boss_count": len(self.server.report.boss_fights),
-                    "scopes": self.server.report.scope_options(),
-                },
-            )
+            self._send_json(HTTPStatus.OK, self._report_payload())
             return
+
+        if parsed.path in ("/api/summary", "/api/detail"):
+            if self.server.report is None:
+                self._send_json(
+                    HTTPStatus.CONFLICT, {"error": "请先选择日志文件"}
+                )
+                return
 
         if parsed.path == "/api/summary":
             scope = self._query_value(parsed, "scope", "all")
@@ -127,6 +148,77 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到"})
+
+    def _route_post(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/upload":
+            self._handle_upload(parsed)
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到"})
+
+    def _handle_upload(self, parsed) -> None:
+        if self.server.loader is None:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST, {"error": "当前服务未配置日志加载器"}
+            )
+            return
+
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            self._send_json(
+                HTTPStatus.LENGTH_REQUIRED, {"error": "缺少 Content-Length"}
+            )
+            return
+        try:
+            length = int(raw_length)
+        except ValueError:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST, {"error": "Content-Length 无效"}
+            )
+            return
+        if length <= 0:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST, {"error": "Content-Length 无效"}
+            )
+            return
+        if length > MAX_UPLOAD_BYTES:
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"error": "日志文件过大，最大 512 MB"},
+            )
+            return
+
+        raw_name = self._query_value(parsed, "name", "") or ""
+        name = Path(raw_name).name or "uploaded.txt"
+
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as handle:
+                temp_path = Path(handle.name)
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(UPLOAD_CHUNK, remaining))
+                    if not chunk:
+                        raise ValueError("上传内容不完整")
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+            with self.server.load_lock:
+                report = self.server.loader(str(temp_path), name)
+                self.server.report = report
+        except (ValueError, OSError) as error:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST, {"error": f"无法解析日志：{error}"}
+            )
+            return
+        finally:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        self._send_json(HTTPStatus.OK, self._report_payload())
 
     def _query_value(self, parsed, name: str, default: str | None) -> str | None:
         values = parse_qs(parsed.query).get(name)
@@ -171,17 +263,24 @@ class ReportHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"
     allow_reuse_port = False
 
-    def __init__(self, address, report: Report) -> None:
+    def __init__(self, address, report: Report | None = None, loader=None) -> None:
         super().__init__(address, ReportRequestHandler)
         self.report = report
+        self.loader = loader
+        self.load_lock = threading.Lock()
 
 
-def serve(report: Report, port: int = 8765, open_browser: bool = True) -> int:
+def serve(
+    report: Report | None = None,
+    port: int = 8765,
+    open_browser: bool = True,
+    loader=None,
+) -> int:
     if not 1 <= port <= 65535:
         print("--port 必须在 1 到 65535 之间", file=sys.stderr)
         return 2
     try:
-        server = ReportHTTPServer(("127.0.0.1", port), report)
+        server = ReportHTTPServer(("127.0.0.1", port), report, loader)
     except OSError as error:
         print(f"无法启动本地服务：{error}", file=sys.stderr)
         return 2

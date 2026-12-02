@@ -203,6 +203,20 @@ class BuilderTest(unittest.TestCase):
         self.assertEqual(report.file_name, "log.txt")
         self.assertEqual(report.fights[0].stat.total, 500)
 
+    def test_build_report_uses_display_file_name(self):
+        lines = [
+            '12/1/2026 22:23:05.0000  ZONE_CHANGE,229,"黑石塔",1',
+            "12/1/2026 22:23:05.5000  COMBATANT_INFO,Player-1,0",
+            spell_damage_line("12/1/2026 22:23:06.0000", "Player-1", "我-服务器", 10),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "temp-name.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            report = build_report(
+                str(path), instance_roster("Player-1"), file_name="原始日志.txt"
+            )
+        self.assertEqual(report.file_name, "原始日志.txt")
+
     def test_boss_missing_end_closes_at_next_start(self):
         roster = instance_roster("Player-1")
         builder = ReportBuilder(roster)

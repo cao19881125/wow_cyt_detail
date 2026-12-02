@@ -4,12 +4,15 @@ import json
 import socket
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 
-from wowlog.report import Fight, Report
+from wowlog.report import Fight, Report, build_report
+from wowlog.roster import Roster
 from wowlog.stats import ActorStat, SessionStat, SpellStat
 from wowlog.web_server import ReportHTTPServer, serve
 
@@ -36,6 +39,28 @@ def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+UPLOAD_LOG = (
+    '12/1/2026 22:23:05.9268  ZONE_CHANGE,229,"黑石塔",1\n'
+    "12/1/2026 22:23:06.0000  COMBATANT_INFO,Player-1,0\n"
+    '12/1/2026 22:23:07.0000  ENCOUNTER_START,1,"首领",1,5,229\n'
+    '12/1/2026 22:23:08.0000  SPELL_DAMAGE,Player-1,"我-服务器",0x512,0x80000000,'
+    'Creature-1,"怪",0xa48,0x80000000,133,"火球术",0x4,Creature-1,'
+    "0000000000000000,100,100," + ",".join(["0"] * 15) + ",500,0,-1,4,0,0,0,nil,nil,nil,ST\n"
+    '12/1/2026 22:23:10.0000  ENCOUNTER_END,1,"首领",1,5,1,2000\n'
+).encode("utf-8")
+
+
+def upload(base: str, name: str, body: bytes):
+    request = Request(
+        f"{base}/api/upload?name={quote(name)}",
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    with urlopen(request, timeout=5) as response:
+        return response.status, json.loads(response.read().decode("utf-8"))
 
 
 class WebServerTest(unittest.TestCase):
@@ -173,3 +198,126 @@ class WebServerTest(unittest.TestCase):
             second = serve(sample_report(), port=free_port(), open_browser=True)
             self.assertEqual(second, 0)
             browser_open.assert_called_once()
+
+
+class EmptyReportTest(unittest.TestCase):
+    def setUp(self):
+        self.server = ReportHTTPServer(("127.0.0.1", 0), None)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+
+    def test_report_endpoint_is_empty(self):
+        with urlopen(self.base + "/api/report", timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(
+            payload,
+            {"file": None, "fight_count": 0, "boss_count": 0, "scopes": []},
+        )
+
+    def test_summary_requires_file(self):
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(self.base + "/api/summary?scope=all", timeout=5)
+        self.assertEqual(caught.exception.code, 409)
+        payload = json.loads(caught.exception.read().decode("utf-8"))
+        self.assertIn("请先选择日志文件", payload["error"])
+
+    def test_detail_requires_file(self):
+        with self.assertRaises(HTTPError) as caught:
+            urlopen(self.base + "/api/detail?scope=all&player=x", timeout=5)
+        self.assertEqual(caught.exception.code, 409)
+
+
+class UploadTest(unittest.TestCase):
+    def setUp(self):
+        self.loaded_paths = []
+
+        def loader(path: str, file_name: str):
+            self.loaded_paths.append(path)
+            return build_report(path, Roster("我-服务器"), file_name=file_name)
+
+        self.server = ReportHTTPServer(("127.0.0.1", 0), None, loader=loader)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+
+    def test_upload_then_summary_and_detail(self):
+        status, payload = upload(self.base, "日志.txt", UPLOAD_LOG)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["file"], "日志.txt")
+        self.assertEqual(payload["boss_count"], 1)
+
+        with urlopen(self.base + "/api/summary?scope=boss", timeout=5) as response:
+            summary = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(summary["total"], 500)
+
+        detail_url = f"{self.base}/api/detail?scope=boss&player=Player-1"
+        with urlopen(detail_url, timeout=5) as response:
+            detail = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(detail["spells"][0]["name"], "火球术")
+
+        self.assertEqual(len(self.loaded_paths), 1)
+        self.assertFalse(Path(self.loaded_paths[0]).exists())
+
+    def test_second_upload_replaces_report(self):
+        upload(self.base, "one.txt", UPLOAD_LOG)
+        status, payload = upload(self.base, "two.txt", UPLOAD_LOG)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["file"], "two.txt")
+
+    def test_upload_without_loader_returns_400(self):
+        server = ReportHTTPServer(("127.0.0.1", 0), sample_report())
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with self.assertRaises(HTTPError) as caught:
+                upload(base, "x.txt", UPLOAD_LOG)
+            self.assertEqual(caught.exception.code, 400)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_oversized_upload_returns_413(self):
+        with patch("wowlog.web_server.MAX_UPLOAD_BYTES", 10):
+            with self.assertRaises(HTTPError) as caught:
+                upload(self.base, "big.txt", UPLOAD_LOG)
+        self.assertEqual(caught.exception.code, 413)
+
+    def test_missing_content_length_returns_411(self):
+        import http.client
+
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_port, timeout=5
+        )
+        try:
+            connection.putrequest("POST", "/api/upload?name=x.txt")
+            connection.endheaders()
+            response = connection.getresponse()
+            self.assertEqual(response.status, 411)
+        finally:
+            connection.close()
+
+    def test_parse_failure_returns_400_and_server_stays_up(self):
+        def broken_loader(path: str, file_name: str):
+            raise OSError("bad log")
+
+        self.server.loader = broken_loader
+        with self.assertRaises(HTTPError) as caught:
+            upload(self.base, "bad.txt", UPLOAD_LOG)
+        self.assertEqual(caught.exception.code, 400)
+
+        with urlopen(self.base + "/api/report", timeout=5) as response:
+            self.assertEqual(response.status, 200)
