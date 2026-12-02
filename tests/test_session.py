@@ -200,3 +200,31 @@ class SessionTest(unittest.TestCase):
         session.handle(event)
         stat = session.check_timeout(105.0)
         self.assertEqual(stat.name, "野外战斗")
+
+    def test_encounter_ignores_silence_timeout(self):
+        roster = instance_roster("Player-1")
+        session = Session(roster, silence_seconds=5.0)
+        session.start_encounter("首领", 100.0)
+        session.handle(damage(101.0, "Player-1"))
+        self.assertIsNone(session.check_timeout(500.0))
+        self.assertTrue(session.active)
+
+    def test_finish_encounter_uses_explicit_end_time(self):
+        roster = instance_roster("Player-1")
+        session = Session(roster, silence_seconds=5.0)
+        session.start_encounter("首领", 100.0)
+        session.handle(damage(101.0, "Player-1"))
+        stat = session.finish_encounter(110.0)
+        self.assertIsNotNone(stat)
+        self.assertEqual(stat.start_time, 100.0)
+        self.assertEqual(stat.end_time, 110.0)
+        self.assertEqual(stat.duration, 10.0)
+        self.assertFalse(session.active)
+        self.assertIsNone(session.check_timeout(500.0))
+
+    def test_start_encounter_rejects_active_session(self):
+        roster = instance_roster("Player-1")
+        session = Session(roster, silence_seconds=5.0)
+        session.start_encounter("首领", 100.0)
+        with self.assertRaises(RuntimeError):
+            session.start_encounter("另一个首领", 101.0)

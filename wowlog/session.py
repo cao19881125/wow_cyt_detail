@@ -25,6 +25,7 @@ class Session:
         self.pet_owner: dict[str, str] = {}
         self.player_names: dict[str, str] = {}
         self._pending_name: str | None = None
+        self.is_encounter = False
 
     def handle(self, event) -> None:
         if isinstance(event, ZoneEvent):
@@ -67,6 +68,7 @@ class Session:
 
     def _begin(self, timestamp: float) -> None:
         self.active = True
+        self.is_encounter = False
         self.instance_session = self.roster.in_instance
         self.start_time = timestamp
         self.last_damage_time = timestamp
@@ -118,14 +120,29 @@ class Session:
             self.name,
         )
 
+    def start_encounter(self, name: str, timestamp: float) -> None:
+        if self.active:
+            raise RuntimeError("session already active")
+        self._begin(timestamp)
+        self.is_encounter = True
+        self.name = name
+
+    def finish_encounter(self, timestamp: float) -> SessionStat | None:
+        return self._finish(timestamp)
+
     def check_timeout(self, now: float) -> SessionStat | None:
         if not self.active:
+            return None
+        if self.is_encounter:
             return None
         if now - self.last_damage_time < self.silence_seconds:
             return None
         return self.end(now)
 
     def end(self, now: float) -> SessionStat | None:
+        return self._finish(self.last_damage_time)
+
+    def _finish(self, end_time: float) -> SessionStat | None:
         if not self.active:
             return None
         self._refresh_members()
@@ -135,10 +152,11 @@ class Session:
             dict(self.pet_owner),
             dict(self.player_names),
             self.start_time,
-            self.last_damage_time,
+            max(end_time, self.start_time),
             self.name,
         )
         self.active = False
+        self.is_encounter = False
         self.stats = StatsAccumulator()
         self._pending_name = None
         return stat
