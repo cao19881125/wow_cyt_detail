@@ -56,3 +56,50 @@ class ScopeTest(unittest.TestCase):
             report._select_fights("fight:99")
         with self.assertRaisesRegex(ValueError, "未知统计范围"):
             report._select_fights("nope")
+
+    def test_select_fights_returns_copies(self):
+        first = boss(1, "首领一", "黑石塔", 0, 10)
+        trash = Fight(None, "trash", "小怪战斗", "黑石塔", 40, 50, empty_stat("小怪战斗"))
+        report = Report("log.txt", [first, trash])
+        all_fights = report._select_fights("all")
+        all_fights.clear()
+        self.assertEqual(report.fights, [first, trash])
+        boss_fights = report._select_fights("boss")
+        boss_fights.append(trash)
+        self.assertEqual(report.boss_fights, [first])
+
+    def test_scope_options_results_are_copies(self):
+        report = Report("log.txt", [boss(1, "首领", "黑石塔", 0, 10)])
+        options = report.scope_options()
+        options[2]["label"] = "篡改"
+        self.assertEqual(report.scope_options()[2]["label"], "首领（00:10）")
+
+
+class ValidationTest(unittest.TestCase):
+    def test_boss_fight_without_id_rejected(self):
+        report_fights = [
+            Fight(None, "boss", "首领", "黑石塔", 0, 10, empty_stat("首领")),
+        ]
+        with self.assertRaisesRegex(ValueError, "BOSS 战编号缺失"):
+            Report("log.txt", report_fights)
+
+    def test_duplicate_boss_fight_ids_rejected(self):
+        report_fights = [
+            boss(1, "首领一", "黑石塔", 0, 10),
+            boss(1, "首领二", "黑石塔", 20, 30),
+        ]
+        with self.assertRaisesRegex(ValueError, "BOSS 战编号重复"):
+            Report("log.txt", report_fights)
+
+
+class ScopeLabelTest(unittest.TestCase):
+    def test_scope_label_for_known_scopes(self):
+        report = Report("log.txt", [boss(1, "首领", "黑石塔", 0, 10)])
+        self.assertEqual(report.scope_label("all"), "全部战斗")
+        self.assertEqual(report.scope_label("boss"), "所有BOSS")
+        self.assertEqual(report.scope_label("fight:1"), "首领（00:10）")
+
+    def test_scope_label_unknown_raises(self):
+        report = Report("log.txt", [])
+        with self.assertRaisesRegex(ValueError, "未知统计范围"):
+            report.scope_label("fight:99")

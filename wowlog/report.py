@@ -65,19 +65,33 @@ class PlayerNotFoundError(LookupError):
     pass
 
 
+def _unknown_scope(scope_id: str) -> ValueError:
+    return ValueError(f"未知统计范围：{scope_id}")
+
+
 class Report:
     def __init__(self, file_name: str, fights: list[Fight]) -> None:
         self.file_name = file_name
         self.fights = list(fights)
         self.boss_fights = [fight for fight in self.fights if fight.kind == "boss"]
+        self._validate_boss_fights()
         self._scope_labels: dict[str, str] = {}
         self._scope_options = self._build_scope_options()
         self._aggregate_cache: dict[str, tuple[list, int, float]] = {}
 
-    def scope_options(self) -> list[dict]:
+    def _validate_boss_fights(self) -> None:
+        seen: set[int] = set()
+        for fight in self.boss_fights:
+            if fight.fight_id is None:
+                raise ValueError(f"BOSS 战编号缺失：{fight.name}")
+            if fight.fight_id in seen:
+                raise ValueError(f"BOSS 战编号重复：{fight.fight_id}")
+            seen.add(fight.fight_id)
+
+    def scope_options(self) -> list[dict[str, str]]:
         return [dict(option) for option in self._scope_options]
 
-    def _build_scope_options(self) -> list[dict]:
+    def _build_scope_options(self) -> list[dict[str, str]]:
         self._scope_labels["all"] = "全部战斗"
         self._scope_labels["boss"] = "所有BOSS"
         options = [
@@ -87,7 +101,7 @@ class Report:
         zones = {fight.zone_name for fight in self.boss_fights if fight.zone_name}
         show_zone = len(zones) > 1
         totals = Counter(fight.name for fight in self.boss_fights)
-        seen: Counter = Counter()
+        seen: Counter[str] = Counter()
         for fight in self.boss_fights:
             seen[fight.name] += 1
             duration = format_duration(fight.duration)
@@ -103,22 +117,22 @@ class Report:
 
     def _select_fights(self, scope_id: str) -> list[Fight]:
         if scope_id == "all":
-            return self.fights
+            return list(self.fights)
         if scope_id == "boss":
-            return self.boss_fights
+            return list(self.boss_fights)
         if scope_id.startswith("fight:"):
             raw = scope_id.partition(":")[2]
             try:
                 fight_id = int(raw)
             except ValueError as error:
-                raise ValueError(f"未知统计范围：{scope_id}") from error
+                raise _unknown_scope(scope_id) from error
             for fight in self.boss_fights:
                 if fight.fight_id == fight_id:
                     return [fight]
-        raise ValueError(f"未知统计范围：{scope_id}")
+        raise _unknown_scope(scope_id)
 
     def scope_label(self, scope_id: str) -> str:
         try:
             return self._scope_labels[scope_id]
         except KeyError as error:
-            raise ValueError(f"未知统计范围：{scope_id}") from error
+            raise _unknown_scope(scope_id) from error
