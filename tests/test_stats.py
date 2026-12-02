@@ -30,6 +30,7 @@ class StatsTest(unittest.TestCase):
         acc.add_damage(damage(amount=200, crit=True))
         acc.add_damage(damage(spell_id=2, spell_name="冰锥术", amount=50))
         stat = build_session_stat(acc, {"Player-1"}, {}, {}, 100.0, 110.0, "测试战斗")
+        self.assertEqual(stat.name, "测试战斗")
         self.assertEqual(stat.total, 350)
         self.assertEqual(len(stat.actors), 1)
         actor = stat.actors[0]

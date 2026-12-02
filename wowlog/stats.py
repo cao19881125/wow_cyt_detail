@@ -134,10 +134,10 @@ def build_session_stat(
         actor = merged.get(owner)
         if actor is None:
             if raw.guid == owner:
-                name = raw.name or player_names.get(owner) or "未知玩家"
+                actor_name = raw.name or player_names.get(owner) or "未知玩家"
             else:
-                name = player_names.get(owner) or "未知玩家"
-            actor = ActorStat(guid=owner, name=name)
+                actor_name = player_names.get(owner) or "未知玩家"
+            actor = ActorStat(guid=owner, name=actor_name)
             merged[owner] = actor
         if raw.guid == owner:
             actor.name = raw.name or actor.name
