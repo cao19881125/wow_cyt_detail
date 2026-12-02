@@ -302,9 +302,21 @@ class WebCommandTest(unittest.TestCase):
                         code = main(["--web", "--no-browser"])
             self.assertEqual(code, 0)
             self.assertIn("请在网页中选择日志文件", buffer.getvalue())
+            self.assertNotIn("正在解析日志", buffer.getvalue())
             self.assertIsNone(serve_mock.call_args.args[0])
             self.assertTrue(callable(serve_mock.call_args.kwargs["loader"]))
             self.assertFalse(serve_mock.call_args.kwargs["open_browser"])
+
+    def test_replay_and_bare_web_conflict_returns_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "absent.json"
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stderr(err):
+                        code = main(["--replay", "a.txt", "--web"])
+            self.assertEqual(code, 2)
+            self.assertIn("不能同时", err.getvalue())
 
     def test_replay_and_web_conflict_returns_2(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -392,6 +404,35 @@ class WebCommandTest(unittest.TestCase):
             report = loader(str(log_path), "上传日志.txt")
             self.assertEqual(report.file_name, "上传日志.txt")
             self.assertEqual(len(report.boss_fights), 1)
+
+    def test_web_loader_uses_fresh_roster_per_call(self):
+        fight_log = [
+            ZONE_INSTANCE,
+            COMBATANT,
+            '12/1/2026 22:23:07.0000  ENCOUNTER_START,1,"首领",1,5,229',
+            _damage("12/1/2026 22:23:08.0000", 500),
+            '12/1/2026 22:23:10.0000  ENCOUNTER_END,1,"首领",1,5,1,2000',
+        ]
+        outdoor_log = [ZONE_WORLD]
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first.txt"
+            first.write_text("\n".join(fight_log) + "\n", encoding="utf-8")
+            second = Path(directory) / "second.txt"
+            second.write_text("\n".join(outdoor_log) + "\n", encoding="utf-8")
+            config_path = Path(directory) / "absent.json"
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with patch("wowlog.main.serve", return_value=0) as serve_mock:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        main(["--web", "--no-browser"])
+            loader = serve_mock.call_args.kwargs["loader"]
+            report_a = loader(str(first), "first.txt")
+            report_b = loader(str(second), "second.txt")
+            self.assertTrue(report_a.fights)
+            self.assertEqual(report_a.file_name, "first.txt")
+            self.assertEqual(report_b.fights, [])
+            self.assertEqual(report_b.boss_fights, [])
+            self.assertEqual(report_b.file_name, "second.txt")
+            self.assertEqual(len(report_b.scope_options()), 2)
 
     def test_web_without_file_propagates_serve_code(self):
         with tempfile.TemporaryDirectory() as directory:

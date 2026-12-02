@@ -8,6 +8,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .logtail import LogTail
 from .parser import parse_line
@@ -17,6 +18,9 @@ from .roster import Roster
 from .session import Session
 from .stats import SessionStat
 from .web_server import serve
+
+if TYPE_CHECKING:
+    from .report import Report
 
 DEFAULT_LOGDIR = r"D:\game\World of Warcraft\_forever_\Logs"
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
@@ -117,13 +121,13 @@ def run_web(
     port: int = 8765,
     open_browser: bool = True,
 ) -> int:
-    def loader(log_path: str, file_name: str):
+    def loader(log_path: str, file_name: str) -> Report:
         roster = Roster(config.player_name)
         return build_report(
             log_path, roster, config.silence_seconds, file_name=file_name
         )
 
-    report = None
+    report: Report | None = None
     if path is not None:
         print("正在解析日志...", flush=True)
         try:
