@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,7 +22,7 @@ STATIC_FILES = {
 }
 
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
-MAX_UPLOAD_DRAIN_BYTES = 8 * 1024 * 1024
+DRAIN_TIMEOUT_SECONDS = 10.0
 UPLOAD_CHUNK = 64 * 1024
 
 
@@ -170,16 +171,17 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
         return media_type == "application/octet-stream"
 
     def _discard_body(self, length: int) -> bool:
-        remaining = min(length, MAX_UPLOAD_DRAIN_BYTES)
+        deadline = time.monotonic() + DRAIN_TIMEOUT_SECONDS
+        remaining = length
         while remaining > 0:
+            if time.monotonic() > deadline:
+                self.close_connection = True
+                return False
             chunk = self.rfile.read(min(UPLOAD_CHUNK, remaining))
             if not chunk:
                 self.close_connection = True
                 return False
             remaining -= len(chunk)
-        if length > MAX_UPLOAD_DRAIN_BYTES:
-            self.close_connection = True
-            return False
         return True
 
     def _handle_upload(self, parsed) -> None:
@@ -187,51 +189,66 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
         if raw_length is None:
             self.close_connection = True
             self._send_json(
-                HTTPStatus.LENGTH_REQUIRED, {"error": "缺少 Content-Length"}
+                HTTPStatus.LENGTH_REQUIRED,
+                {"error": "缺少 Content-Length"},
+                close=True,
             )
             return
+        raw_length = raw_length.strip()
         if not (raw_length.isascii() and raw_length.isdigit()):
             # 无法解析的声明长度无法安全排空请求体，直接关闭连接。
             self.close_connection = True
             self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "Content-Length 无效"}
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Content-Length 无效"},
+                close=True,
             )
             return
         length = int(raw_length)
         if length <= 0:
             self.close_connection = True
             self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "Content-Length 无效"}
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Content-Length 无效"},
+                close=True,
             )
             return
 
         if self.server.loader is None:
-            self._discard_body(length)
+            # 先响应再排空：客户端能立即读到错误，继续发送请求体也不会被 RST 打断。
+            self.close_connection = True
             self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "当前服务未配置日志加载器"}
+                HTTPStatus.BAD_REQUEST,
+                {"error": "当前服务未配置日志加载器"},
+                close=True,
             )
+            self._discard_body(length)
             return
 
         if not self._accepts_octet_stream():
-            # 拒绝跨站简单表单式 POST；排空请求体避免客户端收不到 415。
-            self._discard_body(length)
+            # 拒绝跨站简单表单式 POST；先响应再排空，避免客户端收不到 415。
+            self.close_connection = True
             self._send_json(
                 HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
                 {"error": "Content-Type 必须为 application/octet-stream"},
+                close=True,
             )
+            self._discard_body(length)
             return
 
         if length > MAX_UPLOAD_BYTES:
-            # 先排空请求体，否则客户端可能在读到 413 之前就被重置连接。
-            self._discard_body(length)
+            # 先响应再排空，顺序客户端可在写完请求体后仍读到 413。
+            self.close_connection = True
             self._send_json(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                 {"error": "日志文件过大，最大 512 MB"},
+                close=True,
             )
+            self._discard_body(length)
             return
 
         raw_name = self._query_value(parsed, "name", "") or ""
-        name = Path(raw_name).name or "uploaded.txt"
+        name = Path(raw_name.replace("\\", "/")).name or "uploaded.txt"
 
         temp_path: Path | None = None
         try:
@@ -289,12 +306,16 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
         values = parse_qs(parsed.query).get(name)
         return values[0] if values else default
 
-    def _send_json(self, status: HTTPStatus, payload: dict) -> None:
+    def _send_json(
+        self, status: HTTPStatus, payload: dict, close: bool = False
+    ) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if close:
+            self.send_header("Connection", "close")
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -318,11 +339,6 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
         except ConnectionError:
             return
 
-    def handle_error(self, request, client_address) -> None:
-        if isinstance(sys.exc_info()[1], ConnectionError):
-            return
-        super().handle_error(request, client_address)
-
     def log_message(self, format: str, *args) -> None:
         pass
 
@@ -338,6 +354,12 @@ class ReportHTTPServer(ThreadingHTTPServer):
         self.report = report
         self.loader = loader
         self.load_lock = threading.Lock()
+
+    def handle_error(self, request, client_address) -> None:
+        # 客户端中途断开（浏览器取消、连接重置）不是服务端错误，静默忽略。
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        super().handle_error(request, client_address)
 
 
 def serve(

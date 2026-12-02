@@ -227,6 +227,19 @@ class WebServerTest(unittest.TestCase):
             self.assertEqual(second, 0)
             browser_open.assert_called_once()
 
+    def test_server_suppresses_connection_errors(self):
+        server = ReportHTTPServer(("127.0.0.1", 0), sample_report())
+        try:
+            stderr = io.StringIO()
+            try:
+                raise ConnectionResetError()
+            except ConnectionResetError:
+                with contextlib.redirect_stderr(stderr):
+                    server.handle_error(None, ("127.0.0.1", 0))
+            self.assertEqual(stderr.getvalue(), "")
+        finally:
+            server.server_close()
+
     def test_serve_prints_started_message_without_report(self):
         stdout = io.StringIO()
         with (
@@ -359,8 +372,8 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, 413)
 
     def test_oversized_upload_delivers_413_with_large_body(self):
-        # 回归测试：客户端必须真正收到 413，而不能在发送完请求体前被重置。
-        body = b"x" * (2 * 1024 * 1024)
+        # 回归测试：顺序客户端在写完远超旧 8 MB 上限的请求体后仍须收到 413。
+        body = b"x" * (12 * 1024 * 1024)
         with patch("wowlog.web_server.MAX_UPLOAD_BYTES", 1024):
             with self.assertRaises(HTTPError) as caught:
                 upload(self.base, "big.txt", body)
@@ -461,6 +474,10 @@ class UploadTest(unittest.TestCase):
 
     def test_upload_filename_is_sanitized(self):
         status, payload = upload(self.base, "..\\..\\evil.txt", UPLOAD_LOG)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["file"], "evil.txt")
+
+        status, payload = upload(self.base, "../../evil.txt", UPLOAD_LOG)
         self.assertEqual(status, 200)
         self.assertEqual(payload["file"], "evil.txt")
 
