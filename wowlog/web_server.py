@@ -21,7 +21,12 @@ STATIC_FILES = {
 }
 
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+MAX_UPLOAD_DRAIN_BYTES = 8 * 1024 * 1024
 UPLOAD_CHUNK = 64 * 1024
+
+
+class _IncompleteUpload(Exception):
+    pass
 
 
 def _player_json(player) -> dict:
@@ -89,8 +94,7 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass
 
-    def _report_payload(self) -> dict:
-        report = self.server.report
+    def _report_payload_for(self, report: Report | None) -> dict:
         if report is None:
             return {"file": None, "fight_count": 0, "boss_count": 0, "scopes": []}
         return {
@@ -99,6 +103,9 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
             "boss_count": len(report.boss_fights),
             "scopes": report.scope_options(),
         }
+
+    def _report_payload(self) -> dict:
+        return self._report_payload_for(self.server.report)
 
     def _route_get(self) -> None:
         parsed = urlparse(self.path)
@@ -157,32 +164,66 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "未找到"})
 
+    def _accepts_octet_stream(self) -> bool:
+        raw = self.headers.get("Content-Type", "")
+        media_type = raw.split(";", 1)[0].strip().lower()
+        return media_type == "application/octet-stream"
+
+    def _discard_body(self, length: int) -> bool:
+        remaining = min(length, MAX_UPLOAD_DRAIN_BYTES)
+        while remaining > 0:
+            chunk = self.rfile.read(min(UPLOAD_CHUNK, remaining))
+            if not chunk:
+                self.close_connection = True
+                return False
+            remaining -= len(chunk)
+        if length > MAX_UPLOAD_DRAIN_BYTES:
+            self.close_connection = True
+            return False
+        return True
+
     def _handle_upload(self, parsed) -> None:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.LENGTH_REQUIRED, {"error": "缺少 Content-Length"}
+            )
+            return
+        if not (raw_length.isascii() and raw_length.isdigit()):
+            # 无法解析的声明长度无法安全排空请求体，直接关闭连接。
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.BAD_REQUEST, {"error": "Content-Length 无效"}
+            )
+            return
+        length = int(raw_length)
+        if length <= 0:
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.BAD_REQUEST, {"error": "Content-Length 无效"}
+            )
+            return
+
         if self.server.loader is None:
+            self._discard_body(length)
             self._send_json(
                 HTTPStatus.BAD_REQUEST, {"error": "当前服务未配置日志加载器"}
             )
             return
 
-        raw_length = self.headers.get("Content-Length")
-        if raw_length is None:
+        if not self._accepts_octet_stream():
+            # 拒绝跨站简单表单式 POST；排空请求体避免客户端收不到 415。
+            self._discard_body(length)
             self._send_json(
-                HTTPStatus.LENGTH_REQUIRED, {"error": "缺少 Content-Length"}
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {"error": "Content-Type 必须为 application/octet-stream"},
             )
             return
-        try:
-            length = int(raw_length)
-        except ValueError:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "Content-Length 无效"}
-            )
-            return
-        if length <= 0:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "Content-Length 无效"}
-            )
-            return
+
         if length > MAX_UPLOAD_BYTES:
+            # 先排空请求体，否则客户端可能在读到 413 之前就被重置连接。
+            self._discard_body(length)
             self._send_json(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                 {"error": "日志文件过大，最大 512 MB"},
@@ -194,31 +235,55 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
 
         temp_path: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as handle:
-                temp_path = Path(handle.name)
-                remaining = length
-                while remaining > 0:
-                    chunk = self.rfile.read(min(UPLOAD_CHUNK, remaining))
-                    if not chunk:
-                        raise ValueError("上传内容不完整")
-                    handle.write(chunk)
-                    remaining -= len(chunk)
-            with self.server.load_lock:
-                report = self.server.loader(str(temp_path), name)
-                self.server.report = report
-        except (ValueError, OSError) as error:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": f"无法解析日志：{error}"}
-            )
-            return
+            try:
+                with tempfile.NamedTemporaryFile(
+                    delete=False, suffix=".txt"
+                ) as handle:
+                    temp_path = Path(handle.name)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(UPLOAD_CHUNK, remaining))
+                        if not chunk:
+                            raise _IncompleteUpload
+                        handle.write(chunk)
+                        remaining -= len(chunk)
+            except ConnectionError:
+                raise
+            except _IncompleteUpload:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST, {"error": "上传内容不完整"}
+                )
+                return
+            except OSError as error:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": f"无法保存上传内容：{error}"},
+                )
+                return
+
+            try:
+                with self.server.load_lock:
+                    report = self.server.loader(str(temp_path), name)
+                    if not isinstance(report, Report):
+                        self._send_json(
+                            HTTPStatus.INTERNAL_SERVER_ERROR,
+                            {"error": "服务器内部错误：日志加载器返回了无效报告"},
+                        )
+                        return
+                    self.server.report = report
+            except (ValueError, OSError) as error:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST, {"error": f"无法解析日志：{error}"}
+                )
+                return
+
+            self._send_json(HTTPStatus.OK, self._report_payload_for(report))
         finally:
             if temp_path is not None:
                 try:
                     temp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-
-        self._send_json(HTTPStatus.OK, self._report_payload())
 
     def _query_value(self, parsed, name: str, default: str | None) -> str | None:
         values = parse_qs(parsed.query).get(name)
@@ -253,6 +318,11 @@ class ReportRequestHandler(BaseHTTPRequestHandler):
         except ConnectionError:
             return
 
+    def handle_error(self, request, client_address) -> None:
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        super().handle_error(request, client_address)
+
     def log_message(self, format: str, *args) -> None:
         pass
 
@@ -286,7 +356,10 @@ def serve(
         return 2
 
     url = f"http://127.0.0.1:{server.server_port}/"
-    print(f"报告已生成：{url}", flush=True)
+    if report is None:
+        print(f"服务已启动：{url}", flush=True)
+    else:
+        print(f"报告已生成：{url}", flush=True)
     if open_browser:
         webbrowser.open(url)
 
