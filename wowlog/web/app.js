@@ -161,7 +161,7 @@ function renderSummary(summary, errorMessage) {
       const color = PALETTE[index % PALETTE.length];
       const width = Math.max(0, Math.min(100, (player.total / maxTotal) * 100));
       return `
-        <tr class="player-row" data-guid="${escapeHtml(player.guid)}">
+        <tr class="player-row" data-guid="${escapeHtml(player.guid)}" tabindex="0">
           <td class="rank">${index + 1}</td>
           <td class="player-name" style="color:${color}">${escapeHtml(player.name)}</td>
           <td class="amount-cell">
@@ -198,6 +198,12 @@ function renderSummary(summary, errorMessage) {
 
   for (const row of content.querySelectorAll(".player-row")) {
     row.addEventListener("click", () => openPlayer(row.dataset.guid));
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        if (event.key === " ") event.preventDefault();
+        openPlayer(row.dataset.guid);
+      }
+    });
   }
 }
 
@@ -266,7 +272,7 @@ function renderDetail(detail) {
           <tr class="total-row">
             <td>合计</td>
             <td class="num" title="${player.total}">${formatAmount(player.total)}</td>
-            <td class="num">100.00%</td>
+            <td class="num">${formatPct(player.total > 0 ? 1 : 0)}</td>
             <td class="num"></td><td class="num"></td><td class="num"></td>
             <td class="num"></td><td class="num"></td>
             <td class="num">${formatDps(player.dps)}</td>
@@ -293,7 +299,9 @@ async function init() {
       showEmpty("未找到副本战斗");
       return;
     }
-    await selectScope("all");
+    if (state.scope === "all") {
+      await selectScope("all");
+    }
   } catch (error) {
     showError(error);
   }
