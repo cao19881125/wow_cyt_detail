@@ -20,6 +20,20 @@ def pad(text: str, width: int, align: str = "left") -> str:
     return text + " " * gap
 
 
+def truncate(text: str, width: int) -> str:
+    if display_width(text) <= width:
+        return text
+    out = []
+    used = 0
+    for char in text:
+        char_width = 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        if used + char_width > width - 1:
+            break
+        out.append(char)
+        used += char_width
+    return "".join(out) + "…"
+
+
 def format_number(value: int) -> str:
     return f"{value:,}"
 
@@ -36,10 +50,10 @@ def format_duration(seconds: float) -> str:
 def _actor_rows(stat: SessionStat) -> list[str]:
     rows = []
     for index, actor in enumerate(stat.actors, 1):
-        dps = actor.total / stat.duration if stat.duration else 0
+        dps = actor.total / max(stat.duration, 1.0)
         share = actor.total / stat.total * 100 if stat.total else 0
         rows.append(
-            f"{pad(str(index), 3)} {pad(actor.name, 24)} "
+            f"{pad(str(index), 3)} {pad(truncate(actor.name, 24), 24)} "
             f"{pad(format_number(actor.total), 12, 'right')} "
             f"{pad(format_number(int(dps)), 10, 'right')} "
             f"{pad(f'{share:.1f}%', 7, 'right')}"
@@ -86,12 +100,12 @@ def render_report(stat: SessionStat) -> list[str]:
             misses = " ".join(f"{key}:{value}" for key, value in spell.misses.items()) or "-"
             minimum = spell.min_hit if spell.min_hit is not None else 0
             lines.append(
-                f"{pad(spell.spell_name, 24)} {pad(format_number(spell.total), 10, 'right')} "
+                f"{pad(truncate(spell.spell_name, 24), 24)} {pad(format_number(spell.total), 10, 'right')} "
                 f"{pad(f'{share:.1f}%', 7, 'right')} {pad(str(spell.casts), 5, 'right')} "
                 f"{pad(str(hits), 5, 'right')} {pad(str(spell.crits), 5, 'right')} "
                 f"{pad(f'{crit_rate:.1f}%', 7, 'right')} {pad(format_number(int(average)), 8, 'right')} "
                 f"{pad(format_number(spell.max_hit), 8, 'right')} "
-                f"{pad(format_number(minimum), 8, 'right')}  {misses}"
+                f"{pad(format_number(minimum), 8, 'right')}  {pad(misses, 6)}"
             )
         lines.append("")
     return lines
