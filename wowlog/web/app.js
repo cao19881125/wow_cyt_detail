@@ -24,6 +24,8 @@ const content = document.getElementById("content");
 const fileName = document.getElementById("file-name");
 const scopeButtons = Array.from(document.querySelectorAll(".scope-btn"));
 const fightSelect = document.getElementById("fight-select");
+let scopeControlsWired = false;
+let fightScopesPopulated = false;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => {
@@ -72,7 +74,7 @@ function formatPct(value) {
 }
 
 function formatCrit(value) {
-  return value === null || value === undefined ? "-" : `${Number(value).toFixed(1)}%`;
+  return value === null || value === undefined ? "-" : `${Number(value).toFixed(2)}%`;
 }
 
 function formatAvg(value) {
@@ -105,7 +107,24 @@ function updateScopeUi() {
   fightSelect.value = state.scope.startsWith("fight:") ? state.scope : "";
 }
 
-function buildScopeControls() {
+function wireScopeControls() {
+  if (scopeControlsWired) return;
+  scopeControlsWired = true;
+  for (const button of scopeButtons) {
+    button.addEventListener("click", () => selectScope(button.dataset.scope));
+  }
+  fightSelect.addEventListener("change", () => {
+    if (fightSelect.value) {
+      selectScope(fightSelect.value);
+    } else {
+      updateScopeUi();
+    }
+  });
+}
+
+function populateFightScopes() {
+  if (fightScopesPopulated) return;
+  fightScopesPopulated = true;
   const fightScopes = state.report.scopes.filter((scope) => scope.kind === "fight");
   for (const scope of fightScopes) {
     const option = document.createElement("option");
@@ -113,12 +132,6 @@ function buildScopeControls() {
     option.textContent = scope.label;
     fightSelect.appendChild(option);
   }
-  for (const button of scopeButtons) {
-    button.addEventListener("click", () => selectScope(button.dataset.scope));
-  }
-  fightSelect.addEventListener("change", () => {
-    if (fightSelect.value) selectScope(fightSelect.value);
-  });
 }
 
 async function selectScope(scope) {
@@ -138,7 +151,7 @@ async function selectScope(scope) {
   }
 }
 
-function renderSummary(summary) {
+function renderSummary(summary, errorMessage) {
   const maxTotal = summary.players.reduce(
     (maximum, player) => Math.max(maximum, player.total),
     1,
@@ -161,9 +174,14 @@ function renderSummary(summary) {
     })
     .join("");
 
+  const errorBanner = errorMessage
+    ? `<div class="inline-error">加载失败：${escapeHtml(errorMessage)}</div>`
+    : "";
+
   content.innerHTML = `
+    ${errorBanner}
     <section class="summary-cards">
-      <div class="card"><span>总伤害</span><strong>${formatAmount(summary.total)}</strong></div>
+      <div class="card"><span>总伤害</span><strong title="${summary.total}">${formatAmount(summary.total)}</strong></div>
       <div class="card"><span>总时长</span><strong>${formatDuration(summary.duration)}</strong></div>
       <div class="card"><span>参战人数</span><strong>${summary.players.length}</strong></div>
     </section>
@@ -194,7 +212,11 @@ async function openPlayer(guid) {
     renderDetail(detail);
   } catch (error) {
     if (requestId !== state.requestId) return;
-    showError(error);
+    if (state.summary) {
+      renderSummary(state.summary, error.message || String(error));
+    } else {
+      showError(error);
+    }
   }
 }
 
@@ -222,7 +244,7 @@ function renderDetail(detail) {
     <section class="detail-head">
       <h2>${escapeHtml(player.name)}</h2>
       <div class="summary-cards">
-        <div class="card"><span>总伤害</span><strong>${formatAmount(player.total)}</strong></div>
+        <div class="card"><span>总伤害</span><strong title="${player.total}">${formatAmount(player.total)}</strong></div>
         <div class="card"><span>占比</span><strong>${formatPct(player.share)}</strong></div>
         <div class="card"><span>DPS</span><strong>${formatDps(player.dps)}</strong></div>
       </div>
@@ -243,7 +265,7 @@ function renderDetail(detail) {
         <tfoot>
           <tr class="total-row">
             <td>合计</td>
-            <td class="num">${formatAmount(player.total)}</td>
+            <td class="num" title="${player.total}">${formatAmount(player.total)}</td>
             <td class="num">100.00%</td>
             <td class="num"></td><td class="num"></td><td class="num"></td>
             <td class="num"></td><td class="num"></td>
@@ -266,7 +288,7 @@ async function init() {
   try {
     state.report = await getJson("/api/report");
     fileName.textContent = state.report.file;
-    buildScopeControls();
+    populateFightScopes();
     if (state.report.fight_count === 0) {
       showEmpty("未找到副本战斗");
       return;
@@ -277,4 +299,5 @@ async function init() {
   }
 }
 
+wireScopeControls();
 init();
