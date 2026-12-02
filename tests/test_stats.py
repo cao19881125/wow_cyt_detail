@@ -102,3 +102,58 @@ class StatsTest(unittest.TestCase):
         acc.add_cast(CastEvent(0.0, "Player-1", "我-服务器", None, 2, "王者祝福"))
         stat = build_session_stat(acc, {"Player-1"}, {}, {}, 0.0, 10.0, "测试")
         self.assertEqual(stat.actors, [])
+
+    def test_environmental_damage_skipped(self):
+        acc = StatsAccumulator()
+        acc.add_damage(damage(kind="environmental"))
+        stat = build_session_stat(acc, {"Player-1"}, {}, {}, 0.0, 10.0, "测试")
+        self.assertEqual(stat.actors, [])
+        self.assertEqual(stat.total, 0)
+
+    def test_zero_damage_counts_as_hit(self):
+        acc = StatsAccumulator()
+        acc.add_damage(damage(amount=0))
+        stat = build_session_stat(acc, {"Player-1"}, {}, {}, 0.0, 10.0, "测试")
+        spell = next(iter(stat.actors[0].spells.values()))
+        self.assertEqual(spell.total, 0)
+        self.assertEqual(spell.hits, 1)
+        self.assertEqual(spell.min_hit, 0)
+
+    def test_empty_accumulator(self):
+        stat = build_session_stat(StatsAccumulator(), {"Player-1"}, {}, {}, 0.0, 10.0, "测试")
+        self.assertEqual(stat.actors, [])
+        self.assertEqual(stat.total, 0)
+        self.assertEqual(stat.duration, 10.0)
+
+    def test_duplicate_pet_spell_names(self):
+        acc = StatsAccumulator()
+        acc.add_damage(damage(source="Pet-1", name="豹", amount=50))
+        acc.add_damage(damage(source="Pet-2", name="狼", amount=30))
+        stat = build_session_stat(
+            acc,
+            {"Player-1"},
+            {"Pet-1": "Player-1", "Pet-2": "Player-1"},
+            {"Player-1": "主人-服务器"},
+            0.0,
+            10.0,
+            "测试",
+        )
+        names = {s.spell_name for s in stat.actors[0].spells.values()}
+        self.assertEqual(names, {"火球术（豹）", "火球术（狼）"})
+        self.assertEqual(stat.actors[0].total, 80)
+
+    def test_pet_only_missing_player_name(self):
+        acc = StatsAccumulator()
+        acc.add_damage(damage(source="Pet-1", name="豹", amount=50))
+        stat = build_session_stat(acc, {"Player-1"}, {"Pet-1": "Player-1"}, {}, 0.0, 10.0, "测试")
+        self.assertEqual(stat.actors[0].name, "未知玩家")
+
+    def test_miss_only_spell_kept(self):
+        acc = StatsAccumulator()
+        acc.add_miss(MissEvent(0.0, "Player-1", "我-服务器", "Creature-1", 1, "火球术", "MISS"))
+        stat = build_session_stat(acc, {"Player-1"}, {}, {}, 0.0, 10.0, "测试")
+        spell = next(iter(stat.actors[0].spells.values()))
+        self.assertEqual(spell.total, 0)
+        self.assertEqual(spell.hits, 0)
+        self.assertIsNone(spell.min_hit)
+        self.assertEqual(spell.misses["MISS"], 1)
