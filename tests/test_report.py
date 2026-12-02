@@ -7,9 +7,11 @@ from wowlog.model import (
     CombatantEvent,
     DamageEvent,
     EncounterEvent,
+    MissEvent,
     PetOwnerEvent,
     ZoneEvent,
 )
+from wowlog.parser import parse_timestamp
 from wowlog.report import Fight, Report, ReportBuilder, build_report
 from wowlog.roster import Roster
 from wowlog.stats import SessionStat
@@ -125,10 +127,9 @@ class BuilderTest(unittest.TestCase):
     def test_boss_gap_stays_one_fight(self):
         roster = instance_roster("Player-1")
         builder = ReportBuilder(roster)
-        builder.check_timeout(99.0)
         builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
         builder.handle(damage(101.0, amount=10))
-        builder.check_timeout(200.0)
+        builder.check_timeout(107.0)
         builder.handle(damage(107.0, amount=20))
         builder.handle(EncounterEvent(110.0, "end", 1, "首领", 10000))
         report = builder.build("log.txt")
@@ -144,7 +145,7 @@ class BuilderTest(unittest.TestCase):
         builder.handle(damage(100.0, amount=10))
         builder.check_timeout(107.0)
         builder.handle(damage(107.0, amount=20))
-        builder.finish(120.0)
+        builder.finish()
         report = builder.build("log.txt")
         self.assertEqual([fight.kind for fight in report.fights], ["trash", "trash"])
         self.assertEqual([fight.stat.total for fight in report.fights], [10, 20])
@@ -154,7 +155,7 @@ class BuilderTest(unittest.TestCase):
         roster.update(ZoneEvent(0.0, 0, "灼热峡谷", 0))
         builder = ReportBuilder(roster)
         builder.handle(damage(100.0))
-        builder.finish(120.0)
+        builder.finish()
         self.assertEqual(builder.build("log.txt").fights, [])
 
     def test_empty_boss_is_dropped(self):
@@ -201,6 +202,146 @@ class BuilderTest(unittest.TestCase):
             report = build_report(str(path), instance_roster("Player-1"))
         self.assertEqual(report.file_name, "log.txt")
         self.assertEqual(report.fights[0].stat.total, 500)
+
+    def test_boss_missing_end_closes_at_next_start(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领一", None))
+        builder.handle(damage(105.0, amount=10))
+        builder.handle(EncounterEvent(200.0, "start", 2, "首领二", None))
+        builder.handle(damage(205.0, amount=20))
+        builder.handle(EncounterEvent(210.0, "end", 2, "首领二", 5000))
+        report = builder.build("log.txt")
+        self.assertEqual([fight.kind for fight in report.fights], ["boss", "boss"])
+        self.assertEqual([fight.fight_id for fight in report.fights], [1, 2])
+        self.assertEqual(report.fights[0].end_time, 105.0)
+        self.assertEqual(report.fights[0].stat.total, 10)
+        self.assertEqual(report.fights[1].stat.total, 20)
+
+    def test_boss_missing_end_at_eof_uses_last_damage(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(damage(105.0, amount=10))
+        builder.finish()
+        report = builder.build("log.txt")
+        self.assertEqual(len(report.fights), 1)
+        self.assertEqual(report.fights[0].end_time, 105.0)
+
+    def test_encounter_start_closes_trash_fight(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster)
+        builder.handle(damage(100.0, amount=10))
+        builder.handle(EncounterEvent(103.0, "start", 1, "首领", None))
+        builder.handle(damage(104.0, amount=20))
+        builder.handle(EncounterEvent(110.0, "end", 1, "首领", 7000))
+        report = builder.build("log.txt")
+        self.assertEqual([fight.kind for fight in report.fights], ["trash", "boss"])
+        self.assertEqual([fight.stat.total for fight in report.fights], [10, 20])
+
+    def test_zero_damage_boss_does_not_consume_id(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster)
+        builder.handle(EncounterEvent(100.0, "start", 1, "空首领", None))
+        builder.handle(EncounterEvent(110.0, "start", 2, "首领", None))
+        builder.handle(damage(111.0, amount=10))
+        builder.handle(EncounterEvent(120.0, "end", 2, "首领", 9000))
+        report = builder.build("log.txt")
+        self.assertEqual(len(report.fights), 1)
+        self.assertEqual(report.fights[0].fight_id, 1)
+
+    def test_encounter_start_outdoors_produces_no_fight(self):
+        roster = Roster("我-服务器")
+        roster.update(ZoneEvent(0.0, 0, "灼热峡谷", 0))
+        builder = ReportBuilder(roster)
+        builder.handle(EncounterEvent(100.0, "start", 1, "世界首领", None))
+        builder.handle(damage(101.0))
+        builder.finish()
+        self.assertEqual(builder.build("log.txt").fights, [])
+
+    def test_trash_duration_spans_first_to_last_damage(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster)
+        builder.handle(damage(100.0, amount=10))
+        builder.handle(damage(103.0, amount=20))
+        builder.finish()
+        fight = builder.build("log.txt").fights[0]
+        self.assertEqual(fight.start_time, 100.0)
+        self.assertEqual(fight.end_time, 103.0)
+
+    def test_cast_or_miss_does_not_start_or_extend_fight(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster)
+        builder.handle(CastEvent(100.0, "Player-1", "我-服务器", None, 1, "技能"))
+        builder.handle(MissEvent(101.0, "Player-1", "我-服务器", "Creature-1", 1, "技能", "MISS"))
+        builder.finish()
+        self.assertEqual(builder.build("log.txt").fights, [])
+        builder.handle(damage(200.0, amount=10))
+        builder.handle(CastEvent(210.0, "Player-1", "我-服务器", None, 1, "技能"))
+        builder.finish()
+        fight = builder.build("log.txt").fights[0]
+        self.assertEqual(fight.start_time, 200.0)
+        self.assertEqual(fight.end_time, 200.0)
+
+
+def spell_damage_line(ts: str, guid: str, name: str, amount: int) -> str:
+    return (
+        f'{ts}  SPELL_DAMAGE,{guid},"{name}",0x512,0x80000000,Creature-1,"怪",'
+        '0xa48,0x80000000,133,"火球术",0x4,Creature-1,0000000000000000,'
+        f'100,100,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,{amount},0,-1,4,0,0,0,nil,nil,nil,ST'
+    )
+
+
+class ZoneChangeTest(unittest.TestCase):
+    def test_instance_to_instance_zone_change_keeps_boss_party_damage(self):
+        last_damage = "12/1/2026 22:23:09.0000"
+        lines = [
+            '12/1/2026 22:23:05.0000  ZONE_CHANGE,229,"黑石塔",1',
+            "12/1/2026 22:23:05.5000  COMBATANT_INFO,Player-1,0",
+            "12/1/2026 22:23:05.5000  COMBATANT_INFO,Player-2,0",
+            "12/1/2026 22:23:05.5000  COMBATANT_INFO,Player-3,0",
+            '12/1/2026 22:23:06.0000  ENCOUNTER_START,1,"首领",1,5,229',
+            spell_damage_line("12/1/2026 22:23:07.0000", "Player-1", "我-服务器", 40),
+            spell_damage_line("12/1/2026 22:23:08.0000", "Player-2", "队友二", 40),
+            spell_damage_line(last_damage, "Player-3", "队友三", 40),
+            '12/1/2026 22:23:10.0000  ZONE_CHANGE,230,"黑石深渊",1',
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            report = build_report(str(path), Roster("我-服务器"))
+        self.assertEqual(len(report.fights), 1)
+        fight = report.fights[0]
+        self.assertEqual(fight.stat.total, 120)
+        self.assertEqual(
+            sorted(actor.guid for actor in fight.stat.actors),
+            ["Player-1", "Player-2", "Player-3"],
+        )
+        self.assertEqual(fight.end_time, parse_timestamp(last_damage))
+
+    def test_instance_to_instance_zone_change_keeps_trash_party_damage(self):
+        lines = [
+            '12/1/2026 22:23:05.0000  ZONE_CHANGE,229,"黑石塔",1',
+            "12/1/2026 22:23:05.5000  COMBATANT_INFO,Player-1,0",
+            "12/1/2026 22:23:05.5000  COMBATANT_INFO,Player-2,0",
+            "12/1/2026 22:23:05.5000  COMBATANT_INFO,Player-3,0",
+            spell_damage_line("12/1/2026 22:23:06.0000", "Player-1", "我-服务器", 40),
+            spell_damage_line("12/1/2026 22:23:07.0000", "Player-2", "队友二", 40),
+            spell_damage_line("12/1/2026 22:23:08.0000", "Player-3", "队友三", 40),
+            '12/1/2026 22:23:09.0000  ZONE_CHANGE,230,"黑石深渊",1',
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            report = build_report(str(path), Roster("我-服务器"))
+        self.assertEqual(len(report.fights), 1)
+        fight = report.fights[0]
+        self.assertEqual(fight.kind, "trash")
+        self.assertEqual(fight.stat.total, 120)
+        self.assertEqual(
+            sorted(actor.guid for actor in fight.stat.actors),
+            ["Player-1", "Player-2", "Player-3"],
+        )
 
 
 class ValidationTest(unittest.TestCase):

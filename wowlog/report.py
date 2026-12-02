@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import CastEvent, DamageEvent, EncounterEvent, MissEvent, ZoneEvent
+from .model import CastEvent, DamageEvent, EncounterEvent, Event, MissEvent, ZoneEvent
 from .parser import parse_line
 from .render import format_duration
 from .roster import Roster
@@ -144,6 +144,14 @@ class Report:
 
 
 class ReportBuilder:
+    """把事件流切分为 BOSS 战与小怪战。
+
+    重要调用顺序：``build_report`` 必须为 ``ZoneEvent`` 先调用
+    ``handle`` 再调用 ``roster.update``，否则换区会先清空成员表，
+    导致结束战斗时丢失队友伤害。其他事件的 ``roster.update`` 必须
+    先于 ``handle``，以便伤害/施法/未命中能看到最新名单。
+    """
+
     def __init__(self, roster: Roster, silence_seconds: float = 5.0) -> None:
         self.roster = roster
         self.silence_seconds = silence_seconds
@@ -154,7 +162,7 @@ class ReportBuilder:
         self.current_encounter_name = ""
         self._boss_counter = 0
 
-    def handle(self, event) -> None:
+    def handle(self, event: Event) -> None:
         if isinstance(event, ZoneEvent):
             self._finish_current(None)
             self.current_zone = event.zone_name
@@ -196,7 +204,7 @@ class ReportBuilder:
         self.current_kind = None
         self._append(stat, kind, zone, "小怪战斗")
 
-    def finish(self, _now: float = 0.0) -> None:
+    def finish(self) -> None:
         self._finish_current(None)
 
     def build(self, file_name: str) -> Report:
@@ -227,7 +235,7 @@ class ReportBuilder:
             )
             stat = session.finish_encounter(actual_end)
         else:
-            stat = session.end(0.0)
+            stat = session.end(session.last_damage_time)
         self.current = None
         self.current_kind = None
         self.current_encounter_name = ""
@@ -257,15 +265,18 @@ class ReportBuilder:
 
 def build_report(path: str, roster: Roster, silence_seconds: float = 5.0) -> Report:
     builder = ReportBuilder(roster, silence_seconds)
-    last_timestamp = 0.0
     with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
         for line in handle:
             event = parse_line(line)
             if event is None:
                 continue
             builder.check_timeout(event.timestamp)
-            roster.update(event)
-            builder.handle(event)
-            last_timestamp = event.timestamp
-    builder.finish(last_timestamp)
+            if isinstance(event, ZoneEvent):
+                # 先结束当前战斗再更新名单，避免换区清空成员表后丢失队友伤害。
+                builder.handle(event)
+                roster.update(event)
+            else:
+                roster.update(event)
+                builder.handle(event)
+    builder.finish()
     return builder.build(path)
