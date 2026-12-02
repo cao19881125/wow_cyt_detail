@@ -77,9 +77,10 @@ class Roster:
         return bool(owner and owner.startswith("Player-"))
 
     def _add_candidate(self, guid: str | None) -> None:
-        owner = self.owner_of(guid)
-        if owner and owner.startswith("Player-"):
-            self.candidates.add(owner)
+        if self._is_player_side(guid):
+            owner = self.owner_of(guid)
+            if owner:
+                self.candidates.add(owner)
 
     def _learn_name(self, guid: str | None, name: str | None) -> None:
         if guid and name and guid.startswith("Player-"):

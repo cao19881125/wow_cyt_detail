@@ -1,6 +1,6 @@
 import unittest
 
-from wowlog.model import CastEvent, CombatantEvent, DamageEvent, ZoneEvent
+from wowlog.model import CastEvent, CombatantEvent, DamageEvent, MissEvent, PetOwnerEvent, ZoneEvent
 from wowlog.roster import Roster
 from wowlog.session import Session
 
@@ -82,7 +82,6 @@ class SessionTest(unittest.TestCase):
     def test_pet_damage_counts_for_owner(self):
         roster = instance_roster("Player-1")
         roster.update(CombatantEvent(0.0, "Player-1"))
-        from wowlog.model import PetOwnerEvent
         roster.update(PetOwnerEvent(0.0, "Pet-1", "Player-1"))
         session = Session(roster, silence_seconds=5.0)
         session.handle(damage(100.0, "Pet-1", source_name="豹"))
@@ -113,11 +112,50 @@ class SessionTest(unittest.TestCase):
         first = damage(100.0, "Player-1")
         roster.update(first)
         session.handle(first)
+        roster.update(PetOwnerEvent(100.5, "Pet-2", "Player-2"))
         cross = damage(101.0, "Pet-2", target="Player-1", amount=34)
         roster.update(cross)
         session.handle(cross)
         stat = session.check_timeout(106.0)
         self.assertEqual(stat.total, 10)
+        self.assertFalse(any(actor.guid in ("Player-2", "Pet-2") for actor in stat.actors))
+
+    def test_instance_session_ignores_outsider_miss_before_combatant_info(self):
+        roster = Roster(None)
+        roster.update(ZoneEvent(0.0, 229, "黑石塔", 1))
+        session = Session(roster, silence_seconds=5.0)
+        first = damage(100.0, "Player-1")
+        roster.update(first)
+        session.handle(first)
+        miss = MissEvent(
+            timestamp=101.0,
+            source_guid="Player-2",
+            source_name="路人",
+            target_guid="Player-1",
+            spell_id=1,
+            spell_name="技能",
+            miss_type="MISS",
+        )
+        roster.update(miss)
+        session.handle(miss)
+        stat = session.check_timeout(106.0)
+        self.assertEqual(stat.total, 10)
+        self.assertFalse(any(actor.guid == "Player-2" for actor in stat.actors))
+
+    def test_instance_taking_damage_from_creature_starts_fight_before_combatant_info(self):
+        roster = Roster(None)
+        roster.update(ZoneEvent(0.0, 229, "黑石塔", 1))
+        session = Session(roster, silence_seconds=5.0)
+        incoming = damage(100.0, "Creature-1", target="Player-1", amount=5)
+        roster.update(incoming)
+        session.handle(incoming)
+        self.assertTrue(session.active)
+        hit = damage(101.0, "Player-1", amount=10)
+        roster.update(hit)
+        session.handle(hit)
+        stat = session.check_timeout(106.0)
+        self.assertEqual(stat.total, 10)
+        self.assertEqual([actor.guid for actor in stat.actors], ["Player-1"])
 
     def test_instance_session_counts_pet_of_candidate(self):
         roster = Roster(None)
@@ -126,7 +164,6 @@ class SessionTest(unittest.TestCase):
         first = damage(100.0, "Player-1")
         roster.update(first)
         session.handle(first)
-        from wowlog.model import PetOwnerEvent
         roster.update(PetOwnerEvent(100.5, "Pet-1", "Player-1"))
         pet_hit = damage(101.0, "Pet-1", amount=7)
         roster.update(pet_hit)

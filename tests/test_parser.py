@@ -102,6 +102,7 @@ class CastAndMissTest(unittest.TestCase):
         event = parse_line(fixtures.SWING_MISSED)
         self.assertEqual(event.miss_type, "PARRY")
         self.assertEqual(event.spell_id, 6603)
+        self.assertEqual(event.target_guid, "Player-6750-07014C0E")
 
 
 class WorldEventTest(unittest.TestCase):

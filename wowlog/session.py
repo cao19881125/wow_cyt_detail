@@ -90,8 +90,8 @@ class Session:
         )
 
     def _should_accumulate(self, source_guid: str) -> bool:
-        if self.roster.in_instance:
-            return self.roster.is_member_actor(source_guid)
+        # 在副本中仅累计已推断为成员的来源。这是防御性限制：报告阶段也会按
+        # 成员过滤，但提前拦截可避免跨野外/副本边界的伤害进入统计。
         return self.roster.is_member_actor(source_guid)
 
     def _refresh_members(self) -> None:
