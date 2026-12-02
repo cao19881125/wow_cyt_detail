@@ -228,3 +228,14 @@ class SessionTest(unittest.TestCase):
         session.start_encounter("首领", 100.0)
         with self.assertRaises(RuntimeError):
             session.start_encounter("另一个首领", 101.0)
+
+    def test_normal_fight_can_start_after_encounter(self):
+        roster = instance_roster("Player-1")
+        session = Session(roster, silence_seconds=5.0)
+        session.start_encounter("首领", 100.0)
+        session.handle(damage(101.0, "Player-1"))
+        session.finish_encounter(110.0)
+        session.handle(damage(200.0, "Player-1"))
+        stat = session.check_timeout(205.0)
+        self.assertIsNotNone(stat)
+        self.assertEqual(stat.total, 10)
