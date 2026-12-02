@@ -289,3 +289,69 @@ class LiveTest(unittest.TestCase):
                         code = run_live(Config(logdir=str(missing)))
             self.assertEqual(code, 2)
             self.assertIn("日志目录不存在", err.getvalue())
+
+
+class WebCommandTest(unittest.TestCase):
+    def test_replay_and_web_conflict_returns_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "absent.json"
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stderr(err):
+                        code = main(["--replay", "a.txt", "--web", "b.txt"])
+            self.assertEqual(code, 2)
+            self.assertIn("不能同时", err.getvalue())
+
+    def test_web_missing_file_returns_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.txt"
+            config_path = Path(directory) / "absent.json"
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stderr(err):
+                        code = main(["--web", str(missing)])
+            self.assertEqual(code, 2)
+            self.assertIn("找不到日志文件", err.getvalue())
+
+    def test_web_invalid_port_returns_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("", encoding="utf-8")
+            config_path = Path(directory) / "absent.json"
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stderr(err):
+                        code = main(["--web", str(path), "--port", "70000"])
+            self.assertEqual(code, 2)
+            self.assertIn("--port", err.getvalue())
+
+    def test_web_parses_log_and_calls_serve(self):
+        lines = [
+            ZONE_INSTANCE,
+            COMBATANT,
+            '12/1/2026 22:23:07.0000  ENCOUNTER_START,1,"首领",1,5,229',
+            _damage("12/1/2026 22:23:08.0000", 500),
+            '12/1/2026 22:23:10.0000  ENCOUNTER_END,1,"首领",1,5,1,2000',
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            config_path = Path(directory) / "absent.json"
+            buffer = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with patch("wowlog.main.serve", return_value=0) as serve_mock:
+                    with contextlib.redirect_stdout(buffer):
+                        code = main(
+                            ["--web", str(path), "--port", "9000", "--no-browser"]
+                        )
+            self.assertEqual(code, 0)
+            self.assertIn("正在解析日志", buffer.getvalue())
+            serve_mock.assert_called_once()
+            report = serve_mock.call_args.args[0]
+            self.assertEqual(report.file_name, "log.txt")
+            self.assertEqual(len(report.boss_fights), 1)
+            self.assertEqual(serve_mock.call_args.kwargs["port"], 9000)
+            self.assertFalse(serve_mock.call_args.kwargs["open_browser"])
