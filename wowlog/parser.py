@@ -49,7 +49,7 @@ def normalize_guid(value: str) -> str | None:
 
 
 def parse_line(line: str) -> Event | None:
-    line = line.rstrip("\n")
+    line = line.rstrip("\r\n")
     if not line:
         return None
     timestamp_text, sep, payload = line.partition("  ")
@@ -162,9 +162,9 @@ def parse_line(line: str) -> Event | None:
                 target_owner_guid=normalize_guid(fields[10]),
                 spell_id=0,
                 spell_name=fields[28],
-                amount=0,
+                amount=int(fields[29]),
                 is_crit=False,
-                school=0,
+                school=int(fields[32]),
                 kind="environmental",
             )
 

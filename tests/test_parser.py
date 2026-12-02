@@ -57,6 +57,12 @@ class SpellDamageTest(unittest.TestCase):
         self.assertEqual(event.amount, 23)
         self.assertEqual(event.kind, "shield")
 
+    def test_pet_target_owner(self):
+        event = parse_line(fixtures.SPELL_DAMAGE_PET_TARGET)
+        self.assertEqual(event.target_guid, "Pet-0-7120-229-85018-416-02000BB124")
+        self.assertEqual(event.target_owner_guid, "Player-6753-08EF0D7C")
+        self.assertEqual(event.amount, 48)
+
 
 class SwingTest(unittest.TestCase):
     def test_swing_damage_landed_critical(self):
@@ -103,6 +109,8 @@ class WorldEventTest(unittest.TestCase):
         event = parse_line(fixtures.ENVIRONMENTAL)
         self.assertEqual(event.kind, "environmental")
         self.assertEqual(event.target_guid, "Player-6754-09E0DD87")
+        self.assertEqual(event.amount, 4)
+        self.assertEqual(event.school, 1)
 
     def test_zone_instance(self):
         event = parse_line(fixtures.ZONE_INSTANCE)
