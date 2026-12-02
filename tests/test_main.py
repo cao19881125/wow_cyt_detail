@@ -355,3 +355,47 @@ class WebCommandTest(unittest.TestCase):
             self.assertEqual(len(report.boss_fights), 1)
             self.assertEqual(serve_mock.call_args.kwargs["port"], 9000)
             self.assertFalse(serve_mock.call_args.kwargs["open_browser"])
+
+    def test_web_unreadable_file_returns_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("", encoding="utf-8")
+            config_path = Path(directory) / "absent.json"
+            buffer = io.StringIO()
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with patch(
+                    "wowlog.main.build_report",
+                    side_effect=PermissionError("denied"),
+                ):
+                    with contextlib.redirect_stdout(buffer):
+                        with contextlib.redirect_stderr(err):
+                            code = main(["--web", str(path), "--no-browser"])
+            self.assertEqual(code, 2)
+            self.assertIn("无法读取日志文件", err.getvalue())
+            self.assertIn("正在解析日志", buffer.getvalue())
+
+    def test_web_serve_nonzero_code_propagates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("", encoding="utf-8")
+            config_path = Path(directory) / "absent.json"
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with patch("wowlog.main.serve", return_value=2):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        code = main(["--web", str(path), "--no-browser"])
+            self.assertEqual(code, 2)
+
+    def test_web_port_boundaries_accepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("", encoding="utf-8")
+            config_path = Path(directory) / "absent.json"
+            for port in ("1", "65535"):
+                with patch("wowlog.main.CONFIG_PATH", config_path):
+                    with patch("wowlog.main.serve", return_value=0):
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            code = main(
+                                ["--web", str(path), "--port", port, "--no-browser"]
+                            )
+                self.assertEqual(code, 0)
