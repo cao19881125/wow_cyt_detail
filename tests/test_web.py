@@ -5,6 +5,7 @@ import socket
 import threading
 import unittest
 from unittest import mock
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -131,18 +132,18 @@ class WebServerTest(unittest.TestCase):
         self.assertIsNone(spell["crit_pct"])
 
     def test_serve_returns_2_when_port_in_use(self):
-        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        first = ReportHTTPServer(("127.0.0.1", 0), sample_report())
         try:
-            blocker.bind(("127.0.0.1", 0))
-            blocker.listen(1)
-            port = blocker.getsockname()[1]
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                exit_code = serve(sample_report(), port=port, open_browser=False)
+            err = io.StringIO()
+            with patch.object(
+                ReportHTTPServer, "serve_forever", side_effect=AssertionError("should not serve")
+            ):
+                with contextlib.redirect_stderr(err):
+                    code = serve(sample_report(), port=first.server_port, open_browser=False)
+            self.assertEqual(code, 2)
+            self.assertIn("无法启动本地服务", err.getvalue())
         finally:
-            blocker.close()
-        self.assertEqual(exit_code, 2)
-        self.assertIn("无法启动本地服务", stderr.getvalue())
+            first.server_close()
 
     def test_serve_rejects_out_of_range_port(self):
         stderr = io.StringIO()
@@ -150,6 +151,14 @@ class WebServerTest(unittest.TestCase):
             exit_code = serve(sample_report(), port=70000, open_browser=False)
         self.assertEqual(exit_code, 2)
         self.assertIn("--port", stderr.getvalue())
+
+    def test_internal_error_returns_500_json(self):
+        with patch.object(Report, "summary", side_effect=RuntimeError("boom")):
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(self.base + "/api/summary?scope=all", timeout=5)
+        self.assertEqual(caught.exception.code, 500)
+        payload = json.loads(caught.exception.read().decode("utf-8"))
+        self.assertIn("服务器内部错误", payload["error"])
 
     def test_serve_browser_option(self):
         with (
