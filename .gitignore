@@ -1,4 +1,6 @@
 __pycache__/
 *.pyc
+.pytest_cache/
 config.json
 replay_out.txt
+replay_world.txt

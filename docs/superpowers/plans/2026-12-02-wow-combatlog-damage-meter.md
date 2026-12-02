@@ -18,7 +18,7 @@
 - 所有测试命令均为：`python -m unittest discover -s tests -t . -v`
 - 日志样本路径（只用于验证，不写进测试）：
   - 组队副本：`D:/game/World of Warcraft/_forever_/Logs/WoWCombatLog-120126_222305.txt`
-  - 野外单人：`D:/game/World of Warcraft/_forever_/Logs/WoWCombatLog-112226_155341.txt`
+  - 野外 + 黑石深渊组队：`D:/game/World of Warcraft/_forever_/Logs/WoWCombatLog-112226_155341.txt`（不含 `马-桂芸-PvP-CN`）
 
 ---
 
@@ -2229,10 +2229,10 @@ python -m wowlog --replay "D:/game/World of Warcraft/_forever_/Logs/WoWCombatLog
 
 Run:
 ```bash
-python -m wowlog --replay "D:/game/World of Warcraft/_forever_/Logs/WoWCombatLog-112226_155341.txt" --player "马-桂芸-PvP-CN" --silence-seconds 5 > replay_world.txt
+python -m wowlog --replay "D:/game/World of Warcraft/_forever_/Logs/WoWCombatLog-112226_155341.txt" --player "米凯拉-之剑-PvP-CN" --silence-seconds 5 > replay_world.txt
 ```
 
-Expected: 报告中每个战斗只出现 `马-桂芸-PvP-CN`（或其宠物），不出现其他 594 个玩家。
+Expected: 该文件不含 `马-桂芸-PvP-CN`，需用文件内实际角色（如 `米凯拉-之剑-PvP-CN`）。野外战斗只出现配置的本人（或其宠物），不出现其他玩家；黑石深渊副本时段按 4 人小队统计。
 
 - [ ] **Step 5: Commit**
 
