@@ -13,17 +13,23 @@
         <h1>战斗日志伤害分析</h1>
         <p id="file-name" class="subtitle"></p>
       </div>
-      <div class="scope-controls">
-        <div class="scope-buttons">
-          <button type="button" class="scope-btn" data-scope="all">全部战斗</button>
-          <button type="button" class="scope-btn" data-scope="boss">所有BOSS</button>
+      <div class="topbar-actions">
+        <div class="file-actions">
+          <button type="button" id="pick-file" class="pick-btn">选择日志文件</button>
+          <input type="file" id="log-file" accept=".txt,text/plain" hidden>
         </div>
-        <label class="fight-select-label">
-          单场BOSS
-          <select id="fight-select">
-            <option value="">选择一场...</option>
-          </select>
-        </label>
+        <div class="scope-controls">
+          <div class="scope-buttons">
+            <button type="button" class="scope-btn" data-scope="all">全部战斗</button>
+            <button type="button" class="scope-btn" data-scope="boss">所有BOSS</button>
+          </div>
+          <label class="fight-select-label">
+            单场BOSS
+            <select id="fight-select">
+              <option value="">选择一场...</option>
+            </select>
+          </label>
+        </div>
       </div>
     </header>
 

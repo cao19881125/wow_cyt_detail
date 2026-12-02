@@ -24,8 +24,10 @@ const content = document.getElementById("content");
 const fileName = document.getElementById("file-name");
 const scopeButtons = Array.from(document.querySelectorAll(".scope-btn"));
 const fightSelect = document.getElementById("fight-select");
+const pickButton = document.getElementById("pick-file");
+const fileInput = document.getElementById("log-file");
 let scopeControlsWired = false;
-let fightScopesPopulated = false;
+let uploading = false;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => {
@@ -122,9 +124,72 @@ function wireScopeControls() {
   });
 }
 
+function setScopeControlsEnabled(enabled) {
+  for (const button of scopeButtons) button.disabled = !enabled;
+  fightSelect.disabled = !enabled;
+}
+
+function wireFilePicker() {
+  pickButton.addEventListener("click", () => {
+    if (!uploading) fileInput.click();
+  });
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files && fileInput.files[0];
+    fileInput.value = "";
+    if (file && !uploading) uploadLog(file);
+  });
+}
+
+async function uploadLog(file) {
+  uploading = true;
+  state.requestId += 1;
+  pickButton.disabled = true;
+  setScopeControlsEnabled(false);
+  const previousName = state.report && state.report.file ? state.report.file : "";
+  fileName.textContent = file.name;
+  content.innerHTML = '<div class="state">正在解析日志...</div>';
+  try {
+    const response = await fetch(
+      `/api/upload?name=${encodeURIComponent(file.name)}`,
+      { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file },
+    );
+    const text = await response.text();
+    let report;
+    try {
+      report = JSON.parse(text);
+    } catch (error) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    if (!response.ok) throw new Error(report.error || `HTTP ${response.status}`);
+    state.report = report;
+    state.summary = null;
+    state.scope = "all";
+    populateFightScopes();
+    updateScopeUi();
+    fileName.textContent = report.file || file.name;
+    setScopeControlsEnabled(true);
+    if (report.fight_count === 0) {
+      showEmpty("未找到副本战斗");
+      return;
+    }
+    uploading = false;
+    await selectScope("all");
+  } catch (error) {
+    fileName.textContent = previousName;
+    if (state.summary) {
+      renderSummary(state.summary, `上传失败：${error.message || error}`);
+    } else {
+      content.innerHTML = `<div class="state error">上传失败：${escapeHtml(error.message || error)}</div>`;
+    }
+  } finally {
+    uploading = false;
+    pickButton.disabled = false;
+    setScopeControlsEnabled(Boolean(state.report && state.report.file));
+  }
+}
+
 function populateFightScopes() {
-  if (fightScopesPopulated) return;
-  fightScopesPopulated = true;
+  while (fightSelect.options.length > 1) fightSelect.remove(1);
   const fightScopes = state.report.scopes.filter((scope) => scope.kind === "fight");
   for (const scope of fightScopes) {
     const option = document.createElement("option");
@@ -135,6 +200,7 @@ function populateFightScopes() {
 }
 
 async function selectScope(scope) {
+  if (uploading || !state.report || !state.report.file) return;
   state.scope = scope;
   state.summary = null;
   updateScopeUi();
@@ -291,18 +357,24 @@ function renderDetail(detail) {
 }
 
 async function init() {
+  wireFilePicker();
   try {
     state.report = await getJson("/api/report");
-    fileName.textContent = state.report.file;
+    fileName.textContent = state.report.file || "";
+    if (!state.report.file) {
+      setScopeControlsEnabled(false);
+      showEmpty("请选择日志文件");
+      return;
+    }
+    setScopeControlsEnabled(true);
     populateFightScopes();
     if (state.report.fight_count === 0) {
       showEmpty("未找到副本战斗");
       return;
     }
-    if (state.scope === "all") {
-      await selectScope("all");
-    }
+    if (state.scope === "all") await selectScope("all");
   } catch (error) {
+    setScopeControlsEnabled(false);
     showError(error);
   }
 }

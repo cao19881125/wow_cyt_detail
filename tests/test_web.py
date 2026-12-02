@@ -169,6 +169,16 @@ class WebServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(content_type, "text/css")
 
+    def test_page_has_log_picker(self):
+        _, _, body = self._get("/")
+        text = body.decode("utf-8")
+        self.assertIn('id="pick-file"', text)
+        self.assertIn('id="log-file"', text)
+
+    def test_app_js_uploads_log(self):
+        _, _, body = self._get("/app.js")
+        self.assertIn("/api/upload", body.decode("utf-8"))
+
     def test_unknown_path_returns_404(self):
         with self.assertRaises(HTTPError) as caught:
             urlopen(self.base + "/missing", timeout=5)
