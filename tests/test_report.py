@@ -1,6 +1,17 @@
+import tempfile
 import unittest
+from pathlib import Path
 
-from wowlog.report import Fight, Report
+from wowlog.model import (
+    CastEvent,
+    CombatantEvent,
+    DamageEvent,
+    EncounterEvent,
+    PetOwnerEvent,
+    ZoneEvent,
+)
+from wowlog.report import Fight, Report, ReportBuilder, build_report
+from wowlog.roster import Roster
 from wowlog.stats import SessionStat
 
 
@@ -73,6 +84,123 @@ class ScopeTest(unittest.TestCase):
         options = report.scope_options()
         options[2]["label"] = "篡改"
         self.assertEqual(report.scope_options()[2]["label"], "首领（00:10）")
+
+
+def damage(
+    ts: float,
+    source: str = "Player-1",
+    name: str = "我-服务器",
+    amount: int = 10,
+    spell_id: int = 1,
+    spell_name: str = "火球术",
+    target: str = "Creature-1",
+    crit: bool = False,
+) -> DamageEvent:
+    return DamageEvent(
+        timestamp=ts,
+        source_guid=source,
+        source_name=name,
+        source_owner_guid=None,
+        target_guid=target,
+        target_name="怪",
+        target_owner_guid=None,
+        spell_id=spell_id,
+        spell_name=spell_name,
+        amount=amount,
+        is_crit=crit,
+        school=4,
+        kind="spell",
+    )
+
+
+def instance_roster(*guids: str) -> Roster:
+    roster = Roster(None)
+    roster.update(ZoneEvent(0.0, 229, "黑石塔", 1))
+    for guid in guids:
+        roster.update(CombatantEvent(0.0, guid))
+    return roster
+
+
+class BuilderTest(unittest.TestCase):
+    def test_boss_gap_stays_one_fight(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster)
+        builder.check_timeout(99.0)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(damage(101.0, amount=10))
+        builder.check_timeout(200.0)
+        builder.handle(damage(107.0, amount=20))
+        builder.handle(EncounterEvent(110.0, "end", 1, "首领", 10000))
+        report = builder.build("log.txt")
+        self.assertEqual(len(report.fights), 1)
+        fight = report.fights[0]
+        self.assertEqual(fight.kind, "boss")
+        self.assertEqual(fight.stat.total, 30)
+        self.assertAlmostEqual(fight.duration, 10.0)
+
+    def test_trash_splits_after_silence(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster, silence_seconds=5.0)
+        builder.handle(damage(100.0, amount=10))
+        builder.check_timeout(107.0)
+        builder.handle(damage(107.0, amount=20))
+        builder.finish(120.0)
+        report = builder.build("log.txt")
+        self.assertEqual([fight.kind for fight in report.fights], ["trash", "trash"])
+        self.assertEqual([fight.stat.total for fight in report.fights], [10, 20])
+
+    def test_outdoor_damage_is_ignored(self):
+        roster = Roster("我-服务器")
+        roster.update(ZoneEvent(0.0, 0, "灼热峡谷", 0))
+        builder = ReportBuilder(roster)
+        builder.handle(damage(100.0))
+        builder.finish(120.0)
+        self.assertEqual(builder.build("log.txt").fights, [])
+
+    def test_empty_boss_is_dropped(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(EncounterEvent(110.0, "end", 1, "首领", 10000))
+        self.assertEqual(builder.build("log.txt").fights, [])
+
+    def test_zone_change_closes_boss_at_last_damage(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(damage(105.0, amount=10))
+        roster.update(ZoneEvent(130.0, 0, "灼热峡谷", 0))
+        builder.handle(ZoneEvent(130.0, 0, "灼热峡谷", 0))
+        report = builder.build("log.txt")
+        self.assertEqual(len(report.fights), 1)
+        self.assertEqual(report.fights[0].end_time, 105.0)
+
+    def test_pet_damage_merges_into_owner(self):
+        roster = instance_roster("Player-1")
+        roster.update(PetOwnerEvent(0.0, "Pet-1", "Player-1"))
+        builder = ReportBuilder(roster)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(damage(101.0, source="Pet-1", name="豹", amount=10))
+        builder.handle(EncounterEvent(110.0, "end", 1, "首领", 10000))
+        report = builder.build("log.txt")
+        actor = report.fights[0].stat.actors[0]
+        self.assertEqual(actor.guid, "Player-1")
+        self.assertIn("火球术（豹）", {spell.spell_name for spell in actor.spells.values()})
+
+    def test_build_report_reads_log_file(self):
+        lines = [
+            '12/1/2026 22:23:05.9268  ZONE_CHANGE,229,"黑石塔",1',
+            "12/1/2026 22:23:06.0000  COMBATANT_INFO,Player-1,0",
+            '12/1/2026 22:23:07.0000  ENCOUNTER_START,1,"首领",1,5,229',
+            '12/1/2026 22:23:08.0000  SPELL_DAMAGE,Player-1,"我-服务器",0x512,0x80000000,Creature-1,"怪",0xa48,0x80000000,133,"火球术",0x4,Creature-1,0000000000000000,100,100,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,500,0,-1,4,0,0,0,nil,nil,nil,ST',
+            '12/1/2026 22:23:10.0000  ENCOUNTER_END,1,"首领",1,5,1,2000',
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            report = build_report(str(path), instance_roster("Player-1"))
+        self.assertEqual(report.file_name, "log.txt")
+        self.assertEqual(report.fights[0].stat.total, 500)
 
 
 class ValidationTest(unittest.TestCase):

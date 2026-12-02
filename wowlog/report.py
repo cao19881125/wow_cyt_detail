@@ -2,8 +2,13 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from pathlib import Path
 
+from .model import CastEvent, DamageEvent, EncounterEvent, MissEvent, ZoneEvent
+from .parser import parse_line
 from .render import format_duration
+from .roster import Roster
+from .session import Session
 from .stats import SessionStat
 
 
@@ -136,3 +141,131 @@ class Report:
             return self._scope_labels[scope_id]
         except KeyError as error:
             raise _unknown_scope(scope_id) from error
+
+
+class ReportBuilder:
+    def __init__(self, roster: Roster, silence_seconds: float = 5.0) -> None:
+        self.roster = roster
+        self.silence_seconds = silence_seconds
+        self.fights: list[Fight] = []
+        self.current: Session | None = None
+        self.current_kind: str | None = None
+        self.current_zone = ""
+        self.current_encounter_name = ""
+        self._boss_counter = 0
+
+    def handle(self, event) -> None:
+        if isinstance(event, ZoneEvent):
+            self._finish_current(None)
+            self.current_zone = event.zone_name
+            return
+        if isinstance(event, EncounterEvent):
+            if event.kind == "start":
+                self._finish_current(None)
+                self._start_boss(event.name, event.timestamp)
+            else:
+                self._finish_current(event.timestamp)
+            return
+        if isinstance(event, DamageEvent):
+            if self.current is None:
+                if not self.roster.in_instance:
+                    return
+                session = Session(self.roster, self.silence_seconds)
+                session.handle(event)
+                if not session.active:
+                    return
+                self.current = session
+                self.current_kind = "trash"
+                self.current_zone = self.roster.zone_name
+            else:
+                self.current.handle(event)
+            return
+        if isinstance(event, (CastEvent, MissEvent)):
+            if self.current is not None:
+                self.current.handle(event)
+
+    def check_timeout(self, now: float) -> None:
+        if self.current is None or self.current_kind == "boss":
+            return
+        stat = self.current.check_timeout(now)
+        if stat is None:
+            return
+        kind = self.current_kind
+        zone = self.current_zone
+        self.current = None
+        self.current_kind = None
+        self._append(stat, kind, zone, "小怪战斗")
+
+    def finish(self, _now: float = 0.0) -> None:
+        self._finish_current(None)
+
+    def build(self, file_name: str) -> Report:
+        return Report(Path(file_name).name, self.fights)
+
+    def _start_boss(self, name: str, timestamp: float) -> None:
+        if not self.roster.in_instance:
+            return
+        session = Session(self.roster, self.silence_seconds)
+        session.start_encounter(name, timestamp)
+        self.current = session
+        self.current_kind = "boss"
+        self.current_zone = self.roster.zone_name
+        self.current_encounter_name = name
+
+    def _finish_current(self, end_time: float | None) -> None:
+        if self.current is None:
+            return
+        session = self.current
+        kind = self.current_kind
+        zone = self.current_zone
+        name = self.current_encounter_name if kind == "boss" else "小怪战斗"
+        if kind == "boss":
+            actual_end = (
+                end_time
+                if end_time is not None
+                else max(session.last_damage_time, session.start_time)
+            )
+            stat = session.finish_encounter(actual_end)
+        else:
+            stat = session.end(0.0)
+        self.current = None
+        self.current_kind = None
+        self.current_encounter_name = ""
+        if stat is None:
+            return
+        self._append(stat, kind, zone, name)
+
+    def _append(self, stat: SessionStat, kind: str | None, zone: str, name: str) -> None:
+        if stat.total <= 0:
+            return
+        fight_id = None
+        if kind == "boss":
+            self._boss_counter += 1
+            fight_id = self._boss_counter
+        self.fights.append(
+            Fight(
+                fight_id,
+                kind or "trash",
+                name,
+                zone,
+                stat.start_time,
+                stat.end_time,
+                stat,
+            )
+        )
+
+
+def build_report(path: str, roster: Roster, silence_seconds: float = 5.0) -> Report:
+    builder = ReportBuilder(roster, silence_seconds)
+    last_timestamp = 0.0
+    with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
+        for line in handle:
+            event = parse_line(line)
+            if event is None:
+                continue
+            builder.check_timeout(event.timestamp)
+            roster.update(event)
+            builder.handle(event)
+            last_timestamp = event.timestamp
+    builder.finish(last_timestamp)
+    return builder.build(path)
