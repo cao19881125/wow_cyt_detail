@@ -46,21 +46,33 @@ python -m wowlog --replay "D:\game\World of Warcraft\_forever_\Logs\WoWCombatLog
 ## 网页回放分析
 
 ```bash
+python -m wowlog --web
+```
+
+- 启动后点击页面顶部的「选择日志文件」，选中战斗日志后自动开始解析。
+- 解析完成后报告显示在页面上；之后仍可再次点击该按钮切换其他日志，新报告会替换当前报告。
+- 启动时不再需要指定日志路径。
+
+也可以直接在启动时指定日志路径（仍然支持）：
+
+```bash
 python -m wowlog --web "D:\game\World of Warcraft\_forever_\Logs\WoWCombatLog-xxxx.txt"
 ```
 
-- 程序先解析整份日志，再启动本地网页服务（默认自动打开浏览器，可用 `--no-browser` 关闭）；按 `Ctrl+C` 停止服务。
+- 启动时带路径：程序先解析整份日志，再启动本地网页服务。
+- 默认自动打开浏览器，可用 `--no-browser` 关闭；按 `Ctrl+C` 停止服务。
 - 页面提供「全部战斗」「所有BOSS」「单场BOSS」三个范围。
 - 只统计副本内的 BOSS 和小怪，野外战斗不进入网页报告。
 - 点击玩家可查看逐技能明细。
 - 服务只监听 `127.0.0.1`，不对外网开放。
+- 页面选择的日志只在本机上传，不会保存日志，解析完成后立即删除临时文件；单个文件上限 512 MB。
 
 `--player` 只用于野外识别本人，网页报告只统计副本，通常不需要。
 
-可选参数：
+可选参数（`--port`、`--no-browser` 行为不变）：
 
 ```bash
-python -m wowlog --web "日志路径" --port 9000 --no-browser
+python -m wowlog --web --port 9000 --no-browser
 ```
 
 ## 参数
@@ -72,7 +84,7 @@ python -m wowlog --web "日志路径" --port 9000 --no-browser
 | `--silence-seconds` | 战斗结束静默秒数，默认 5 |
 | `--refresh-interval` | 实时面板刷新间隔，默认 0.5 秒 |
 | `--replay` | 离线回放指定日志文件 |
-| `--web` | 解析指定日志并启动网页报告 |
+| `--web` | 启动网页报告；可选指定日志路径，省略则在网页中选择日志文件 |
 | `--port` | 网页服务端口，默认 8765 |
 | `--no-browser` | 启动网页服务时不自动打开浏览器 |
 
