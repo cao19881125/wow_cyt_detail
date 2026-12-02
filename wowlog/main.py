@@ -26,14 +26,49 @@ class Config:
     refresh_interval: float = 0.5
 
 
+def _positive_number(data: dict, key: str, default: float) -> float:
+    raw = data.get(key, default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"配置项 {key} 必须是数字：{raw!r}") from error
+    if value <= 0:
+        raise ValueError(f"配置项 {key} 必须大于 0：{value}")
+    return value
+
+
 def load_config(path: Path) -> Config:
     config = Config()
-    if path.exists():
-        data = json.loads(path.read_text(encoding="utf-8"))
-        config.logdir = data.get("logdir", config.logdir)
-        config.player_name = data.get("player_name", config.player_name)
-        config.silence_seconds = float(data.get("silence_seconds", config.silence_seconds))
-        config.refresh_interval = float(data.get("refresh_interval", config.refresh_interval))
+    if not path.exists():
+        return config
+
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+        data = json.loads(text)
+    except OSError as error:
+        raise ValueError(f"无法读取配置文件：{path}（{error}）") from error
+    except json.JSONDecodeError as error:
+        raise ValueError(f"配置文件格式错误：{path}（{error}）") from error
+
+    if not isinstance(data, dict):
+        raise ValueError(f"配置文件内容必须是 JSON 对象：{path}")
+
+    logdir = data.get("logdir", config.logdir)
+    if not isinstance(logdir, str) or not logdir.strip():
+        raise ValueError(f"配置项 logdir 必须是非空字符串：{logdir!r}")
+    config.logdir = logdir
+
+    player_name = data.get("player_name", config.player_name)
+    if player_name is not None and not isinstance(player_name, str):
+        raise ValueError(f"配置项 player_name 必须是字符串或 null：{player_name!r}")
+    config.player_name = player_name
+
+    config.silence_seconds = _positive_number(
+        data, "silence_seconds", config.silence_seconds
+    )
+    config.refresh_interval = _positive_number(
+        data, "refresh_interval", config.refresh_interval
+    )
     return config
 
 
@@ -43,7 +78,7 @@ def run_replay(path: str, config: Config) -> None:
     counts: Counter = Counter()
     last_timestamp = 0.0
 
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+    with open(path, "r", encoding="utf-8-sig", errors="replace") as handle:
         for line in handle:
             event = parse_line(line)
             if event is None:
@@ -58,7 +93,8 @@ def run_replay(path: str, config: Config) -> None:
             last_timestamp = event.timestamp
 
     if session.active:
-        report = session.end(last_timestamp + config.silence_seconds)
+        # Session.end 以最后一次伤害时间作为结束时间，无需额外加上静默时长。
+        report = session.end(last_timestamp)
         print("\n".join(render_report(report)))
         print()
 
@@ -67,24 +103,40 @@ def run_replay(path: str, config: Config) -> None:
         print(f"  {name}: {count}")
 
 
-def run_live(config: Config) -> None:
+def _emit_report(renderer: LiveRenderer, report) -> None:
+    renderer.clear()
+    print("\n".join(render_report(report)))
+    print()
+
+
+def run_live(config: Config) -> int:
+    if not Path(config.logdir).is_dir():
+        print(f"日志目录不存在：{config.logdir}", file=sys.stderr)
+        return 2
+
     roster = Roster(config.player_name)
     session = Session(roster, config.silence_seconds)
     tail = LogTail(config.logdir)
     renderer = LiveRenderer()
 
-    for line in tail.scan_existing():
-        event = parse_line(line)
-        if event is not None:
-            roster.update(event)
-
-    if not roster.in_instance and not config.player_name:
-        print('请在 config.json 配置 player_name，例如："角色名-服务器名"')
-    else:
-        print("已启动，等待战斗...")
-
-    last_draw = 0.0
     try:
+        print("正在扫描历史日志...", flush=True)
+        for line in tail.scan_existing():
+            event = parse_line(line)
+            if event is not None:
+                roster.update(event)
+
+        if tail.path is None:
+            print("未找到 WoWCombatLog-*.txt，将等待新文件", flush=True)
+        elif not roster.in_instance and not config.player_name:
+            print('请在 config.json 配置 player_name，例如："角色名-服务器名"', flush=True)
+        else:
+            print("已启动，等待战斗...", flush=True)
+
+        last_draw = 0.0
+        last_event_ts = 0.0
+        last_event_wall = 0.0
+        seen_event = False
         while True:
             for line in tail.read_new_lines():
                 event = parse_line(line)
@@ -92,18 +144,24 @@ def run_live(config: Config) -> None:
                     continue
                 report = session.check_timeout(event.timestamp)
                 if report is not None:
-                    renderer.clear()
-                    print("\n".join(render_report(report)))
-                    print()
+                    _emit_report(renderer, report)
+                    last_draw = 0.0
                 roster.update(event)
                 session.handle(event)
+                last_event_ts = event.timestamp
+                last_event_wall = time.time()
+                seen_event = True
 
             now = time.time()
-            report = session.check_timeout(now)
+            # 用「最后一次日志事件时间 + 之后流逝的真实时间」推进日志时钟，
+            # 避免日志写入落后于墙钟时把战斗提前判定为结束。
+            if seen_event:
+                log_now = last_event_ts + (now - last_event_wall)
+            else:
+                log_now = 0.0
+            report = session.check_timeout(log_now)
             if report is not None:
-                renderer.clear()
-                print("\n".join(render_report(report)))
-                print()
+                _emit_report(renderer, report)
                 last_draw = 0.0
 
             if session.active and now - last_draw >= config.refresh_interval:
@@ -113,10 +171,8 @@ def run_live(config: Config) -> None:
             time.sleep(0.1)
     except KeyboardInterrupt:
         if session.active:
-            report = session.end(time.time())
-            renderer.clear()
-            print("\n".join(render_report(report)))
-            print()
+            _emit_report(renderer, session.end(time.time()))
+        return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -131,7 +187,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--player", help="野外识别本人用的日志显示名")
     args = parser.parse_args(argv)
 
-    config = load_config(CONFIG_PATH)
+    try:
+        config = load_config(CONFIG_PATH)
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+
     if args.logdir:
         config.logdir = args.logdir
     if args.silence_seconds is not None:
@@ -141,8 +202,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.player:
         config.player_name = args.player
 
+    if config.silence_seconds <= 0:
+        print("--silence-seconds 必须大于 0", file=sys.stderr)
+        return 2
+    if config.refresh_interval <= 0:
+        print("--refresh-interval 必须大于 0", file=sys.stderr)
+        return 2
+
     if args.replay:
+        if not Path(args.replay).is_file():
+            print(f"找不到日志文件：{args.replay}", file=sys.stderr)
+            return 2
         run_replay(args.replay, config)
-    else:
-        run_live(config)
-    return 0
+        return 0
+
+    return run_live(config)

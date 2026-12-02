@@ -99,7 +99,7 @@ class LogTail:
     def _decode_lines(parts: list[bytes]) -> list[str]:
         lines = []
         for part in parts:
-            line = part.decode("utf-8", errors="replace").rstrip("\r")
+            line = part.decode("utf-8", errors="replace").rstrip("\r").lstrip("\ufeff")
             if line:
                 lines.append(line)
         return lines

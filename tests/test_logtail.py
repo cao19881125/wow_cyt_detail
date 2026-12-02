@@ -73,6 +73,13 @@ class LogTailTest(unittest.TestCase):
             self.assertEqual(tail.read_new_lines(), [])
             self.assertEqual(tail.scan_existing(), [])
 
+    def test_bom_prefixed_first_line_is_stripped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "WoWCombatLog-010126_000000.txt"
+            path.write_bytes(b"\xef\xbb\xbffirst\nsecond\n")
+            tail = LogTail(directory)
+            self.assertEqual(tail.read_new_lines(), ["first", "second"])
+
     def test_blank_crlf_lines_are_skipped(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "WoWCombatLog-010126_000000.txt"

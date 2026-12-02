@@ -3,8 +3,47 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from wowlog.main import Config, load_config, run_replay
+from wowlog.main import Config, load_config, main, run_live, run_replay
+
+ZONE_INSTANCE = '12/1/2026 22:23:05.9268  ZONE_CHANGE,229,"黑石塔",1'
+ZONE_WORLD = '12/1/2026 22:23:05.9268  ZONE_CHANGE,0,"灼热峡谷",0'
+COMBATANT = "12/1/2026 22:23:06.0000  COMBATANT_INFO,Player-1,0"
+
+
+def _damage(timestamp: str, amount: int) -> str:
+    fields = [
+        "SPELL_DAMAGE",
+        "Player-1",
+        "我-服务器",
+        "0x512",
+        "0x80000000",
+        "Creature-1",
+        "怪",
+        "0xa48",
+        "0x80000000",
+        "133",
+        "火球术",
+        "0x4",
+        "Creature-1",
+        "0000000000000000",
+        "100",
+        "100",
+        *(["0"] * 15),
+        str(amount),
+        "0",
+        "-1",
+        "4",
+        "0",
+        "0",
+        "0",
+        "nil",
+        "nil",
+        "nil",
+        "ST",
+    ]
+    return f"{timestamp}  {','.join(fields)}"
 
 
 class ConfigTest(unittest.TestCase):
@@ -24,6 +63,46 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(config.player_name, "我-服务器")
             self.assertEqual(config.silence_seconds, 3.0)
 
+    def test_load_invalid_json_raises_value_error_with_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text("{not json", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "配置文件"):
+                load_config(path)
+
+    def test_load_non_object_json_raises_value_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text("[]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(path)
+
+    def test_load_rejects_wrong_typed_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text('{"silence_seconds": "abc"}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "silence_seconds"):
+                load_config(path)
+
+    def test_load_rejects_non_positive_interval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text('{"refresh_interval": 0}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "refresh_interval"):
+                load_config(path)
+
+    def test_main_reports_bad_config_to_stderr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text("{not json", encoding="utf-8")
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", path):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stderr(err):
+                        code = main([])
+            self.assertEqual(code, 2)
+            self.assertIn("配置文件", err.getvalue())
+
 
 class ReplayTest(unittest.TestCase):
     def test_replay_reports_fight(self):
@@ -42,3 +121,74 @@ class ReplayTest(unittest.TestCase):
             self.assertIn("战斗结束", output)
             self.assertIn("我-服务器", output)
             self.assertIn("500", output)
+
+    def test_replay_two_fights_with_long_gap(self):
+        lines = [
+            ZONE_INSTANCE,
+            COMBATANT,
+            _damage("12/1/2026 22:23:07.0000", 500),
+            COMBATANT.replace("22:23:06.0000", "22:23:20.0000"),
+            _damage("12/1/2026 22:23:21.0000", 700),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                run_replay(str(path), Config(silence_seconds=5.0))
+            self.assertEqual(buffer.getvalue().count("战斗结束"), 2)
+
+    def test_replay_accepts_utf8_bom(self):
+        lines = [ZONE_INSTANCE, COMBATANT, _damage("12/1/2026 22:23:07.0000", 500)]
+        data = ("\n".join(lines) + "\n").encode("utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_bytes(b"\xef\xbb\xbf" + data)
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                run_replay(str(path), Config(silence_seconds=5.0))
+            output = buffer.getvalue()
+            self.assertIn("战斗结束", output)
+            self.assertIn("我-服务器", output)
+
+
+class MainTest(unittest.TestCase):
+    def test_replay_missing_file_returns_2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "does-not-exist.txt"
+            config_path = Path(directory) / "absent.json"
+            err = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stderr(err):
+                        code = main(["--replay", str(missing)])
+            self.assertEqual(code, 2)
+            self.assertIn("找不到日志文件", err.getvalue())
+
+    def test_player_option_identifies_self_in_world_replay(self):
+        lines = [ZONE_WORLD, _damage("12/1/2026 22:23:07.0000", 500)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "log.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            config_path = Path(directory) / "absent.json"
+            buffer = io.StringIO()
+            with patch("wowlog.main.CONFIG_PATH", config_path):
+                with contextlib.redirect_stdout(buffer):
+                    code = main(["--player", "我-服务器", "--replay", str(path)])
+            self.assertEqual(code, 0)
+            output = buffer.getvalue()
+            self.assertIn("战斗结束", output)
+            self.assertIn("我-服务器", output)
+
+
+class LiveTest(unittest.TestCase):
+    def test_missing_log_directory_returns_2_without_hanging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing"
+            err = io.StringIO()
+            with patch("wowlog.main.time.sleep", side_effect=KeyboardInterrupt):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with contextlib.redirect_stderr(err):
+                        code = run_live(Config(logdir=str(missing)))
+            self.assertEqual(code, 2)
+            self.assertIn("日志目录不存在", err.getvalue())
