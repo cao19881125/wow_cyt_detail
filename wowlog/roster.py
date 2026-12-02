@@ -46,13 +46,17 @@ class Roster:
             self._learn_self(event.source_guid, event.source_name)
             self._learn_self(event.target_guid, event.target_name)
             if self.in_instance:
-                self._add_candidate(event.source_guid)
-                self._add_candidate(event.target_guid)
+                # 只从「参与副本」的互动推断成员：玩家互相伤害可能跨越
+                # 野外/副本边界，不能据此把任何一方当成副本成员。
+                if not self._is_player_side(event.target_guid):
+                    self._add_candidate(event.source_guid)
+                if not self._is_player_side(event.source_guid):
+                    self._add_candidate(event.target_guid)
             return
         if isinstance(event, MissEvent):
             self._learn_name(event.source_guid, event.source_name)
             self._learn_self(event.source_guid, event.source_name)
-            if self.in_instance:
+            if self.in_instance and not self._is_player_side(event.target_guid):
                 self._add_candidate(event.source_guid)
 
     def _update_zone(self, event: ZoneEvent) -> None:
@@ -67,6 +71,10 @@ class Roster:
             self.candidates.clear()
         self.zone_id = event.zone_id
         self.zone_name = event.zone_name
+
+    def _is_player_side(self, guid: str | None) -> bool:
+        owner = self.owner_of(guid)
+        return bool(owner and owner.startswith("Player-"))
 
     def _add_candidate(self, guid: str | None) -> None:
         owner = self.owner_of(guid)

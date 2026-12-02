@@ -4,6 +4,7 @@ from wowlog.model import (
     CastEvent,
     CombatantEvent,
     DamageEvent,
+    MissEvent,
     PetOwnerEvent,
     ZoneEvent,
 )
@@ -96,6 +97,69 @@ class RosterTest(unittest.TestCase):
         roster.update(CombatantEvent(timestamp=0.0, guid="Player-2"))
         roster.update(zone(0))
         self.assertFalse(roster.is_member_actor("Player-2"))
+
+    def test_player_vs_player_damage_adds_no_candidates(self):
+        roster = Roster(None)
+        roster.update(zone(1))
+        roster.update(
+            damage(
+                "Player-1",
+                "路人",
+                target_guid="Player-2",
+                target_name="队友",
+            )
+        )
+        self.assertFalse(roster.is_member_actor("Player-1"))
+        self.assertFalse(roster.is_member_actor("Player-2"))
+
+    def test_creature_damage_on_player_adds_candidate(self):
+        roster = Roster(None)
+        roster.update(zone(1))
+        roster.update(damage("Creature-1", "怪", target_guid="Player-1", target_name="队友"))
+        self.assertTrue(roster.is_member_actor("Player-1"))
+
+    def test_creature_damage_on_pet_adds_owner(self):
+        roster = Roster(None)
+        roster.update(zone(1))
+        roster.update(
+            damage(
+                "Creature-1",
+                "怪",
+                target_guid="Pet-1",
+                target_name="豹",
+                target_owner="Player-1",
+            )
+        )
+        self.assertTrue(roster.is_member_actor("Pet-1"))
+
+    def test_miss_on_player_adds_no_candidate(self):
+        roster = Roster(None)
+        roster.update(zone(1))
+        roster.update(
+            MissEvent(
+                timestamp=0.0,
+                source_guid="Player-1",
+                source_name="路人",
+                target_guid="Player-2",
+                spell_id=1,
+                spell_name="技能",
+                miss_type="MISS",
+            )
+        )
+        self.assertFalse(roster.is_member_actor("Player-1"))
+
+        roster.update(
+            MissEvent(
+                timestamp=0.0,
+                source_guid="Player-3",
+                source_name="队友",
+                target_guid="Creature-1",
+                spell_id=1,
+                spell_name="技能",
+                miss_type="MISS",
+            )
+        )
+        self.assertTrue(roster.is_member_actor("Player-3"))
 
     def test_pet_target_owner_from_event(self):
         roster = Roster(None)

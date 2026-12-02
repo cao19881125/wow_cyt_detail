@@ -91,7 +91,7 @@ class Session:
 
     def _should_accumulate(self, source_guid: str) -> bool:
         if self.roster.in_instance:
-            return source_guid.startswith(("Player-", "Pet-")) or self.roster.is_member_actor(source_guid)
+            return self.roster.is_member_actor(source_guid)
         return self.roster.is_member_actor(source_guid)
 
     def _refresh_members(self) -> None:

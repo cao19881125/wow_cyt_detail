@@ -90,6 +90,50 @@ class SessionTest(unittest.TestCase):
         stat = session.check_timeout(105.0)
         self.assertEqual(stat.total, 10)
 
+    def test_instance_session_ignores_player_vs_player_damage_before_combatant_info(self):
+        roster = Roster(None)
+        roster.update(ZoneEvent(0.0, 229, "黑石塔", 1))
+        session = Session(roster, silence_seconds=5.0)
+        first = damage(100.0, "Player-1")
+        roster.update(first)
+        session.handle(first)
+        self.assertTrue(session.active)
+        cross = damage(101.0, "Player-2", target="Player-1", amount=34)
+        roster.update(cross)
+        session.handle(cross)
+        stat = session.check_timeout(106.0)
+        self.assertIsNotNone(stat)
+        self.assertEqual(stat.total, 10)
+        self.assertFalse(any(actor.guid == "Player-2" for actor in stat.actors))
+
+    def test_instance_session_ignores_pet_vs_player_damage_before_combatant_info(self):
+        roster = Roster(None)
+        roster.update(ZoneEvent(0.0, 229, "黑石塔", 1))
+        session = Session(roster, silence_seconds=5.0)
+        first = damage(100.0, "Player-1")
+        roster.update(first)
+        session.handle(first)
+        cross = damage(101.0, "Pet-2", target="Player-1", amount=34)
+        roster.update(cross)
+        session.handle(cross)
+        stat = session.check_timeout(106.0)
+        self.assertEqual(stat.total, 10)
+
+    def test_instance_session_counts_pet_of_candidate(self):
+        roster = Roster(None)
+        roster.update(ZoneEvent(0.0, 229, "黑石塔", 1))
+        session = Session(roster, silence_seconds=5.0)
+        first = damage(100.0, "Player-1")
+        roster.update(first)
+        session.handle(first)
+        from wowlog.model import PetOwnerEvent
+        roster.update(PetOwnerEvent(100.5, "Pet-1", "Player-1"))
+        pet_hit = damage(101.0, "Pet-1", amount=7)
+        roster.update(pet_hit)
+        session.handle(pet_hit)
+        stat = session.check_timeout(106.0)
+        self.assertEqual(stat.total, 17)
+
     def test_report_keeps_members_after_leaving_instance(self):
         roster = instance_roster("Player-1")
         session = Session(roster, silence_seconds=5.0)
