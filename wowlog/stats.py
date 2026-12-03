@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
+from .classes import display_player_name
 from .model import CastEvent, DamageEvent, MissEvent
 
 
@@ -17,6 +18,13 @@ class SpellStat:
     crit_total: int = 0
     max_hit: int = 0
     min_hit: int | None = None
+    normal_total: int = 0
+    normal_hits: int = 0
+    normal_max_hit: int = 0
+    normal_min_hit: int | None = None
+    crit_hits: int = 0
+    crit_max_hit: int = 0
+    crit_min_hit: int | None = None
     misses: Counter = field(default_factory=Counter)
 
     def add_damage(self, amount: int, is_crit: bool) -> None:
@@ -25,6 +33,16 @@ class SpellStat:
         if is_crit:
             self.crits += 1
             self.crit_total += amount
+            self.crit_hits += 1
+            self.crit_max_hit = max(self.crit_max_hit, amount)
+            if self.crit_min_hit is None or amount < self.crit_min_hit:
+                self.crit_min_hit = amount
+        else:
+            self.normal_total += amount
+            self.normal_hits += 1
+            self.normal_max_hit = max(self.normal_max_hit, amount)
+            if self.normal_min_hit is None or amount < self.normal_min_hit:
+                self.normal_min_hit = amount
         if amount > self.max_hit:
             self.max_hit = amount
         if self.min_hit is None or amount < self.min_hit:
@@ -48,6 +66,21 @@ class SpellStat:
                 self.min_hit = other.min_hit
             else:
                 self.min_hit = min(self.min_hit, other.min_hit)
+        self.normal_total += other.normal_total
+        self.normal_hits += other.normal_hits
+        self.normal_max_hit = max(self.normal_max_hit, other.normal_max_hit)
+        if other.normal_min_hit is not None:
+            if self.normal_min_hit is None:
+                self.normal_min_hit = other.normal_min_hit
+            else:
+                self.normal_min_hit = min(self.normal_min_hit, other.normal_min_hit)
+        self.crit_hits += other.crit_hits
+        self.crit_max_hit = max(self.crit_max_hit, other.crit_max_hit)
+        if other.crit_min_hit is not None:
+            if self.crit_min_hit is None:
+                self.crit_min_hit = other.crit_min_hit
+            else:
+                self.crit_min_hit = min(self.crit_min_hit, other.crit_min_hit)
         self.misses.update(other.misses)
 
 
@@ -65,6 +98,7 @@ class ActorStat:
     name: str
     total: int = 0
     spells: dict[tuple[int, str], SpellStat] = field(default_factory=dict)
+    class_name: str | None = None
 
 
 @dataclass
@@ -125,6 +159,7 @@ def build_session_stat(
     start_time: float,
     end_time: float,
     name: str,
+    player_classes: dict[str, str] | None = None,
 ) -> SessionStat:
     merged: dict[str, ActorStat] = {}
     for raw in accumulator.actors.values():
@@ -133,14 +168,21 @@ def build_session_stat(
             continue
         actor = merged.get(owner)
         if actor is None:
-            if raw.guid == owner:
-                actor_name = raw.name or player_names.get(owner) or "未知玩家"
-            else:
-                actor_name = player_names.get(owner) or "未知玩家"
-            actor = ActorStat(guid=owner, name=actor_name)
+            raw_name = (
+                display_player_name(raw.name)
+                if raw.guid == owner and raw.name
+                else ""
+            )
+            owner_name = display_player_name(player_names.get(owner, ""))
+            actor_name = raw_name or owner_name or "未知玩家"
+            actor = ActorStat(
+                guid=owner,
+                name=actor_name,
+                class_name=(player_classes or {}).get(owner),
+            )
             merged[owner] = actor
-        if raw.guid == owner:
-            actor.name = raw.name or actor.name
+        if raw.guid == owner and raw.name:
+            actor.name = display_player_name(raw.name)
         for spell in raw.spells.values():
             display_name = (
                 spell.spell_name if raw.guid == owner else f"{spell.spell_name}（{raw.name}）"
@@ -153,16 +195,27 @@ def build_session_stat(
             target.merge(spell)
         actor.total += raw.total
 
+    if merged:
+        # 即使成员没有造成伤害（例如纯治疗），也要作为参战者出现在报告里。
+        for guid in member_guids:
+            owner = pet_owner.get(guid, guid)
+            if owner in merged:
+                continue
+            merged[owner] = ActorStat(
+                guid=owner,
+                name=display_player_name(player_names.get(owner, ""))
+                or "未知玩家",
+                class_name=(player_classes or {}).get(owner),
+            )
+
     for actor in merged.values():
         for key in list(actor.spells):
             spell = actor.spells[key]
             if spell.total == 0 and spell.hits == 0 and not spell.misses:
                 del actor.spells[key]
 
-    actors = [
-        actor for actor in merged.values() if actor.total > 0 or actor.spells
-    ]
-    actors.sort(key=lambda item: item.total, reverse=True)
+    actors = list(merged.values())
+    actors.sort(key=lambda item: (-item.total, item.name))
     total = sum(actor.total for actor in actors)
     return SessionStat(
         name=name,

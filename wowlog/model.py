@@ -52,6 +52,7 @@ class PetOwnerEvent:
 class CombatantEvent:
     timestamp: float
     guid: str
+    spec_id: int | None = None
 
 
 @dataclass(slots=True)

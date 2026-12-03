@@ -4,6 +4,7 @@ import csv
 import re
 from datetime import datetime
 
+from .classes import SPEC_CLASSES
 from .model import (
     CastEvent,
     CombatantEvent,
@@ -20,6 +21,14 @@ SPELL_LIKE = {
     "SPELL_PERIODIC_DAMAGE": "periodic",
     "RANGE_DAMAGE": "range",
     "DAMAGE_SHIELD": "shield",
+}
+
+MISS_LIKE = {
+    "SPELL_MISSED",
+    "SPELL_PERIODIC_MISSED",
+    "SPELL_BUILDING_MISSED",
+    "RANGE_MISSED",
+    "DAMAGE_SHIELD_MISSED",
 }
 
 TS_RE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4}) (\d{2}):(\d{2}):(\d{2})\.(\d+)$")
@@ -46,6 +55,20 @@ def normalize_guid(value: str) -> str | None:
     if value in ZERO_GUIDS:
         return None
     return value
+
+
+def _combatant_spec_id(fields: list[str]) -> int | None:
+    # 12.x 及 WoW Forever 在索引 25；10.x/11.x 没有索引 7 的新字段，专精在 24。
+    for index in (25, 24):
+        if len(fields) <= index:
+            continue
+        raw = fields[index].strip()
+        if not raw.isdigit():
+            continue
+        value = int(raw)
+        if value in SPEC_CLASSES:
+            return value
+    return None
 
 
 def parse_line(line: str) -> Event | None:
@@ -123,7 +146,7 @@ def parse_line(line: str) -> Event | None:
                 spell_name=fields[10],
             )
 
-        if sub_event == "SPELL_MISSED":
+        if sub_event in MISS_LIKE:
             if len(fields) < 13:
                 return None
             return MissEvent(
@@ -171,7 +194,11 @@ def parse_line(line: str) -> Event | None:
         if sub_event == "COMBATANT_INFO":
             if len(fields) < 2:
                 return None
-            return CombatantEvent(timestamp=timestamp, guid=fields[1])
+            return CombatantEvent(
+                timestamp=timestamp,
+                guid=fields[1],
+                spec_id=_combatant_spec_id(fields),
+            )
 
         if sub_event == "ZONE_CHANGE":
             if len(fields) < 4:

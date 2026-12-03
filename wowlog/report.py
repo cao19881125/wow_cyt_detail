@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from .classes import class_color
+from .misses import miss_label
 from .model import CastEvent, DamageEvent, EncounterEvent, Event, MissEvent, ZoneEvent
 from .parser import parse_line
 from .render import format_duration
@@ -34,6 +36,8 @@ class PlayerSummary:
     total: int
     share: float
     dps: float
+    class_name: str | None = None
+    color: str | None = None
 
 
 @dataclass
@@ -43,6 +47,23 @@ class Summary:
     duration: float
     total: int
     players: list[PlayerSummary]
+
+
+@dataclass
+class MissRow:
+    kind: str
+    label: str
+    count: int
+    pct: float | None
+
+
+@dataclass
+class DamageBreakdown:
+    total: int
+    pct: float
+    min_hit: int | None
+    max_hit: int | None
+    avg_hit: float | None
 
 
 @dataclass
@@ -57,6 +78,12 @@ class SpellRow:
     avg_hit: float | None
     crit_pct: float | None
     dps: float
+    crit_total: int = 0
+    normal: DamageBreakdown | None = None
+    crit: DamageBreakdown | None = None
+    misses: int = 0
+    miss_pct: float | None = None
+    miss_breakdown: list[MissRow] = field(default_factory=list)
 
 
 @dataclass
@@ -75,14 +102,34 @@ def _unknown_scope(scope_id: str) -> ValueError:
 
 
 class Report:
-    def __init__(self, file_name: str, fights: list[Fight]) -> None:
+    def __init__(
+        self,
+        file_name: str,
+        fights: list[Fight],
+        player_classes: dict[str, str] | None = None,
+    ) -> None:
         self.file_name = file_name
         self.fights = list(fights)
         self.boss_fights = [fight for fight in self.fights if fight.kind == "boss"]
+        self._player_classes = dict(player_classes or {})
         self._validate_boss_fights()
         self._scope_labels: dict[str, str] = {}
         self._scope_options = self._build_scope_options()
         self._aggregate_cache: dict[str, tuple[list[ActorStat], int, float]] = {}
+
+    @property
+    def player_classes(self) -> dict[str, str]:
+        return dict(self._player_classes)
+
+    def select(self, boss_ids: set[int], include_trash: bool) -> "Report":
+        """按选中的首领战和是否包含小怪战生成新报告。"""
+        fights = [
+            fight
+            for fight in self.fights
+            if (fight.kind == "boss" and fight.fight_id in boss_ids)
+            or (fight.kind != "boss" and include_trash)
+        ]
+        return Report(self.file_name, fights, self._player_classes)
 
     def _validate_boss_fights(self) -> None:
         seen: set[int] = set()
@@ -157,6 +204,8 @@ class Report:
                     merged[actor.guid] = target
                 elif actor.name:
                     target.name = actor.name
+                if target.class_name is None:
+                    target.class_name = actor.class_name
                 target.total += actor.total
                 for key, spell in actor.spells.items():
                     existing = target.spells.get(key)
@@ -176,12 +225,15 @@ class Report:
     def _player_summary(
         self, actor: ActorStat, total: int, duration: float
     ) -> PlayerSummary:
+        class_name = self._player_classes.get(actor.guid) or actor.class_name
         return PlayerSummary(
             guid=actor.guid,
             name=actor.name,
             total=actor.total,
             share=actor.total / total if total else 0.0,
             dps=actor.total / duration if duration else 0.0,
+            class_name=class_name,
+            color=class_color(class_name),
         )
 
     def summary(self, scope_id: str) -> Summary:
@@ -208,6 +260,29 @@ class Report:
         ):
             hits = spell.hits
             casts = spell.casts
+            miss_total = sum(spell.misses.values())
+            attempts = hits + miss_total
+            spell_total = spell.total
+            normal = DamageBreakdown(
+                total=spell.normal_total,
+                pct=spell.normal_total / spell_total * 100 if spell_total else 0.0,
+                min_hit=spell.normal_min_hit,
+                max_hit=spell.normal_max_hit if spell.normal_hits else None,
+                avg_hit=(
+                    spell.normal_total / spell.normal_hits
+                    if spell.normal_hits
+                    else None
+                ),
+            )
+            crit = DamageBreakdown(
+                total=spell.crit_total,
+                pct=spell.crit_total / spell_total * 100 if spell_total else 0.0,
+                min_hit=spell.crit_min_hit,
+                max_hit=spell.crit_max_hit if spell.crit_hits else None,
+                avg_hit=(
+                    spell.crit_total / spell.crit_hits if spell.crit_hits else None
+                ),
+            )
             spells.append(
                 SpellRow(
                     spell_id=spell.spell_id,
@@ -220,6 +295,24 @@ class Report:
                     avg_hit=spell.total / hits if hits else None,
                     crit_pct=spell.crits / hits * 100 if hits else None,
                     dps=spell.total / duration if duration else 0.0,
+                    crit_total=spell.crit_total,
+                    normal=normal,
+                    crit=crit,
+                    misses=miss_total,
+                    miss_pct=(
+                        miss_total / attempts * 100
+                        if miss_total and attempts
+                        else None
+                    ),
+                    miss_breakdown=[
+                        MissRow(
+                            kind=kind,
+                            label=miss_label(kind),
+                            count=count,
+                            pct=count / attempts * 100 if attempts else None,
+                        )
+                        for kind, count in spell.misses.most_common()
+                    ],
                 )
             )
         return PlayerDetail(player=player, duration=duration, spells=spells)
@@ -290,7 +383,7 @@ class ReportBuilder:
         self._finish_current(None)
 
     def build(self, file_name: str) -> Report:
-        return Report(Path(file_name).name, self.fights)
+        return Report(Path(file_name).name, self.fights, self.roster.player_classes)
 
     def _start_boss(self, name: str, timestamp: float) -> None:
         if not self.roster.in_instance:

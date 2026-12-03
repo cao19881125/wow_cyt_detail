@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 DEFAULT_LOGDIR = r"D:\game\World of Warcraft\_forever_\Logs"
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
+HISTORY_PATH = Path(__file__).resolve().parent.parent / "history.db"
 
 
 @dataclass
@@ -137,7 +138,13 @@ def run_web(
             return 2
     else:
         print("请在网页中选择日志文件", flush=True)
-    return serve(report, port=port, open_browser=open_browser, loader=loader)
+    return serve(
+        report,
+        port=port,
+        open_browser=open_browser,
+        loader=loader,
+        history_path=HISTORY_PATH,
+    )
 
 
 def _emit_report(renderer: LiveRenderer, report: SessionStat) -> None:

@@ -24,6 +24,7 @@ class Session:
         self.member_guids: set[str] = set()
         self.pet_owner: dict[str, str] = {}
         self.player_names: dict[str, str] = {}
+        self.player_classes: dict[str, str] = {}
         self._pending_name: str | None = None
         self.is_encounter = False
 
@@ -107,6 +108,7 @@ class Session:
                 self.member_guids = set(current)
         self.pet_owner.update(self.roster.pet_owner)
         self.player_names.update(self.roster.player_names)
+        self.player_classes.update(self.roster.player_classes)
 
     def preview(self) -> SessionStat:
         self._refresh_members()
@@ -118,6 +120,7 @@ class Session:
             self.start_time,
             max(self.last_damage_time, self.start_time),
             self.name,
+            player_classes=dict(self.player_classes),
         )
 
     def start_encounter(self, name: str, timestamp: float) -> None:
@@ -154,6 +157,7 @@ class Session:
             self.start_time,
             max(end_time, self.start_time),
             self.name,
+            player_classes=dict(self.player_classes),
         )
         self.active = False
         self.is_encounter = False

@@ -18,24 +18,46 @@
           <button type="button" id="pick-file" class="pick-btn">选择日志文件</button>
           <input type="file" id="log-file" accept=".txt,text/plain" hidden>
         </div>
-        <div class="scope-controls">
-          <div class="scope-buttons">
-            <button type="button" class="scope-btn" data-scope="all">全部战斗</button>
-            <button type="button" class="scope-btn" data-scope="boss">所有BOSS</button>
-          </div>
-          <label class="fight-select-label">
-            单场BOSS
-            <select id="fight-select">
-              <option value="">选择一场...</option>
-            </select>
-          </label>
-        </div>
+        <label class="history-select-label">
+          历史战斗
+          <select id="history-select">
+            <option value="">选择历史战斗...</option>
+          </select>
+        </label>
       </div>
     </header>
+
+    <div class="scope-row" id="scope-row" hidden>
+      <div class="scope-controls">
+        <div class="scope-buttons">
+          <button type="button" class="scope-btn" data-scope="all">全部战斗</button>
+          <button type="button" class="scope-btn" data-scope="boss">所有BOSS</button>
+        </div>
+        <label class="fight-select-label">
+          单场BOSS
+          <select id="fight-select">
+            <option value="">选择一场...</option>
+          </select>
+        </label>
+      </div>
+      <button type="button" id="delete-record" class="delete-btn" hidden>删除当前战斗</button>
+    </div>
 
     <main id="content">
       <div class="state">加载中...</div>
     </main>
+  </div>
+  <div id="damage-tooltip" class="damage-tooltip" hidden></div>
+  <div id="delete-confirm" class="confirm-overlay" hidden>
+    <div class="confirm-dialog">
+      <h3>删除战斗记录</h3>
+      <p id="delete-confirm-text"></p>
+      <div id="delete-error" class="inline-error" hidden></div>
+      <div class="confirm-actions">
+        <button type="button" id="cancel-delete" class="back-btn">取消</button>
+        <button type="button" id="confirm-delete" class="danger-btn">确认删除</button>
+      </div>
+    </div>
   </div>
   <script src="/app.js"></script>
 </body>

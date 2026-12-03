@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .classes import class_from_spec_id
 from .model import CastEvent, CombatantEvent, DamageEvent, MissEvent, PetOwnerEvent, ZoneEvent
 
 
@@ -15,6 +16,7 @@ class Roster:
         self.candidates: set[str] = set()
         self.pet_owner: dict[str, str] = {}
         self.player_names: dict[str, str] = {}
+        self.player_classes: dict[str, str] = {}
         self.self_guid: str | None = None
 
     def update(self, event) -> None:
@@ -22,6 +24,9 @@ class Roster:
             self._update_zone(event)
             return
         if isinstance(event, CombatantEvent):
+            class_name = class_from_spec_id(event.spec_id)
+            if class_name:
+                self.player_classes[event.guid] = class_name
             if self.in_instance:
                 self.members.add(event.guid)
             return

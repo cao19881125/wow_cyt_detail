@@ -432,6 +432,20 @@ class AggregationTest(unittest.TestCase):
         self.assertAlmostEqual(spell.crit_pct, 100.0 / 3.0)
         self.assertAlmostEqual(spell.share, 1.0)
         self.assertAlmostEqual(spell.dps, 30.0)
+        self.assertEqual(spell.crit_total, 50)
+        self.assertEqual(spell.normal.total, 400)
+        self.assertEqual(spell.normal.min_hit, 100)
+        self.assertEqual(spell.normal.max_hit, 300)
+        self.assertAlmostEqual(spell.normal.avg_hit, 200.0)
+        self.assertAlmostEqual(spell.normal.pct, 400.0 / 450.0 * 100.0)
+        self.assertEqual(spell.crit.total, 50)
+        self.assertEqual(spell.crit.min_hit, 50)
+        self.assertEqual(spell.crit.max_hit, 50)
+        self.assertAlmostEqual(spell.crit.avg_hit, 50.0)
+        self.assertAlmostEqual(spell.crit.pct, 50.0 / 450.0 * 100.0)
+        self.assertEqual(spell.misses, 0)
+        self.assertIsNone(spell.miss_pct)
+        self.assertEqual(spell.miss_breakdown, [])
 
     def test_single_fight_scope_only_contains_that_fight(self):
         report = self._two_boss_report()
@@ -561,6 +575,66 @@ class AggregationTest(unittest.TestCase):
         self.assertIsNone(miss.avg_hit)
         self.assertIsNone(miss.crit_pct)
         self.assertAlmostEqual(miss.dps, 0.0)
+        self.assertEqual(miss.misses, 1)
+        self.assertAlmostEqual(miss.miss_pct, 100.0)
+        self.assertEqual(
+            [(item.kind, item.label, item.count) for item in miss.miss_breakdown],
+            [("MISS", "未命中", 1)],
+        )
+
+    def test_detail_miss_breakdown_covers_all_types(self):
+        roster = instance_roster("Player-1")
+        builder = ReportBuilder(roster, silence_seconds=5.0)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(
+            damage(101.0, amount=100, spell_id=3, spell_name="寒冰箭")
+        )
+        miss_types = ["MISS", "DODGE", "PARRY", "BLOCK", "DEFLECT", "ABSORB"]
+        for offset, miss_type in enumerate(miss_types, start=1):
+            builder.handle(
+                MissEvent(
+                    101.0 + offset,
+                    "Player-1",
+                    "我-服务器",
+                    "Creature-1",
+                    3,
+                    "寒冰箭",
+                    miss_type,
+                )
+            )
+        builder.handle(EncounterEvent(120.0, "end", 1, "首领", 20000))
+        report = builder.build("log.txt")
+        spell = report.detail("boss", "Player-1").spells[0]
+        self.assertEqual(spell.misses, 6)
+        self.assertAlmostEqual(spell.miss_pct, 6.0 / 7.0 * 100.0)
+        labels = {item.kind: item.label for item in spell.miss_breakdown}
+        self.assertEqual(
+            labels,
+            {
+                "MISS": "未命中",
+                "DODGE": "躲闪",
+                "PARRY": "招架",
+                "BLOCK": "格挡",
+                "DEFLECT": "偏斜",
+                "ABSORB": "吸收",
+            },
+        )
+
+    def test_combatant_spec_sets_class_color_and_display_name(self):
+        roster = instance_roster("Player-1")
+        roster.update(CombatantEvent(99.0, "Player-1", 1487))
+        builder = ReportBuilder(roster, silence_seconds=5.0)
+        builder.handle(EncounterEvent(100.0, "start", 1, "首领", None))
+        builder.handle(damage(101.0, name="米凯拉-之剑-PvP-CN"))
+        builder.handle(EncounterEvent(110.0, "end", 1, "首领", 10000))
+        report = builder.build("log.txt")
+        player = report.summary("boss").players[0]
+        self.assertEqual(player.name, "米凯拉-之剑")
+        self.assertEqual(player.class_name, "PRIEST")
+        self.assertEqual(player.color, "#FFFFFF")
+        detail_player = report.detail("boss", "Player-1").player
+        self.assertEqual(detail_player.class_name, "PRIEST")
+        self.assertEqual(detail_player.color, "#FFFFFF")
 
     def test_empty_report_summary_and_missing_detail(self):
         report = Report("log.txt", [])

@@ -104,6 +104,18 @@ class CastAndMissTest(unittest.TestCase):
         self.assertEqual(event.spell_id, 6603)
         self.assertEqual(event.target_guid, "Player-6750-07014C0E")
 
+    def test_spell_periodic_missed(self):
+        event = parse_line(fixtures.SPELL_PERIODIC_MISSED)
+        self.assertIsInstance(event, MissEvent)
+        self.assertEqual(event.spell_id, 16102)
+        self.assertEqual(event.miss_type, "ABSORB")
+
+    def test_range_missed(self):
+        event = parse_line(fixtures.RANGE_MISSED)
+        self.assertIsInstance(event, MissEvent)
+        self.assertEqual(event.spell_id, 75)
+        self.assertEqual(event.miss_type, "EVADE")
+
 
 class WorldEventTest(unittest.TestCase):
     def test_environmental_damage(self):
@@ -128,6 +140,14 @@ class WorldEventTest(unittest.TestCase):
         event = parse_line(fixtures.COMBATANT)
         self.assertIsInstance(event, CombatantEvent)
         self.assertEqual(event.guid, "Player-6750-078B0802")
+        self.assertEqual(event.spec_id, 1482)
+
+    def test_combatant_info_without_spec_id(self):
+        event = parse_line(
+            "12/1/2026 22:23:06.0000  COMBATANT_INFO,Player-1,0"
+        )
+        self.assertIsInstance(event, CombatantEvent)
+        self.assertIsNone(event.spec_id)
 
     def test_encounter_start(self):
         event = parse_line(fixtures.ENCOUNTER_START)
